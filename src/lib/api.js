@@ -1,0 +1,259 @@
+// Wrappers fetch pour les endpoints publics /api/v1/student/*
+// et les endpoints authentifiés /api/* (auth + planning).
+
+const API_BASE = '/api/v1/student';
+const AUTH_TOKEN_KEY = 'anythingllm_authToken';
+const AUTH_USER_KEY = 'anythingllm_authUser';
+
+export function getToken() {
+  try { return localStorage.getItem(AUTH_TOKEN_KEY); } catch { return null; }
+}
+
+function setToken(token) {
+  try { localStorage.setItem(AUTH_TOKEN_KEY, token); } catch {}
+}
+
+// Récupère les infos user persistées au login (username, role, userSettings).
+// Renvoie null si pas loggé OU si user pré-V2 (token présent mais user pas stocké).
+export function getCurrentUser() {
+  try {
+    const raw = localStorage.getItem(AUTH_USER_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+
+function setCurrentUser(user) {
+  try {
+    if (user) localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user));
+    else localStorage.removeItem(AUTH_USER_KEY);
+  } catch {}
+}
+
+export function logout() {
+  try {
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+    localStorage.removeItem(AUTH_USER_KEY);
+  } catch {}
+}
+
+// Lit ?google_token=… (ou ?google_error=…) dans l'URL au boot, stocke le
+// token si présent, nettoie l'URL. Renvoie { token, error } ; null si rien.
+export function consumeOAuthRedirect() {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const token = params.get('google_token');
+  const error = params.get('google_error');
+  if (!token && !error) return null;
+  if (token) setToken(token);
+  // Nettoie l'URL pour ne pas reconsommer + ne pas exposer le JWT dans l'historique.
+  params.delete('google_token');
+  params.delete('google_error');
+  const qs = params.toString();
+  const clean = window.location.pathname + (qs ? `?${qs}` : '') + window.location.hash;
+  window.history.replaceState({}, '', clean);
+  return { token, error };
+}
+
+function authHeaders() {
+  const t = getToken();
+  return t ? { Authorization: `Bearer ${t}` } : {};
+}
+
+// Si on a un token en localStorage mais que le backend répond 401, le token
+// est expiré/invalide. On émet un event que AuthGate écoute pour afficher
+// la modal "Session expirée" sans casser la nav en cours.
+export function handleAuth401(response) {
+  if (response.status === 401 && getToken()) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('sara:session-expired'));
+    }
+  }
+}
+
+async function getJson(path) {
+  const r = await fetch(`${API_BASE}${path}`, { headers: authHeaders() });
+  if (!r.ok) {
+    handleAuth401(r);
+    const txt = await r.text().catch(() => '');
+    throw new Error(`GET ${path} → ${r.status}: ${txt.slice(0, 120)}`);
+  }
+  return r.json();
+}
+
+async function postJson(path, body) {
+  const r = await fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify(body || {}),
+  });
+  if (!r.ok) {
+    handleAuth401(r);
+    const txt = await r.text().catch(() => '');
+    throw new Error(`POST ${path} → ${r.status}: ${txt.slice(0, 120)}`);
+  }
+  return r.json();
+}
+
+// ----- Mutations authentifiées (hors /api/v1/student) -----
+
+export async function createChapterLLM(workspaceSlug, title) {
+  const r = await fetch(`/api/workspace/${encodeURIComponent(workspaceSlug)}/thread/new-llm`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({ title }),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    handleAuth401(r);
+    throw new Error(data?.error || `HTTP ${r.status}`);
+  }
+  return data; // { thread, originalTitle, cleanedTitle }
+}
+
+// ----- Auth -----
+
+// Inscription via /api/sara/register (backend Sara). Crée user + auto-link
+// aux workspaces de la classe + émet JWT. Stocke token + user en localStorage.
+// Body : { username, password, classe, lang, program }
+// Retour : user (objet) si OK, throw Error si KO.
+export async function register({ username, password, classe, lang, program }) {
+  const r = await fetch('/api/sara/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password, classe, lang, program }),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!data?.token || !data?.user) {
+    throw new Error(data?.error || `Inscription impossible (HTTP ${r.status})`);
+  }
+  setToken(data.token);
+  setCurrentUser(data.user);
+  return data.user;
+}
+
+export async function login(username, password) {
+  const r = await fetch('/api/request-token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!data?.valid || !data?.token) {
+    throw new Error(data?.message || 'Identifiants invalides');
+  }
+  setToken(data.token);
+  setCurrentUser(data.user || null);
+  return data.user;
+}
+
+// ----- Catalog / navigation -----
+
+export function fetchCatalog() {
+  return getJson('/catalog'); // → { cycles: [{id, label, classes:[{slug, label, hasContent}]}] }
+}
+
+export function fetchSubjects(classSlug) {
+  return getJson(`/subjects?class=${encodeURIComponent(classSlug)}`);
+  // → { class, subjects: [{id, slug, name, shortName}] }
+}
+
+export function fetchThreads(workspaceSlug) {
+  return getJson(`/threads?workspace=${encodeURIComponent(workspaceSlug)}`);
+  // → { workspace, threads: [{id, slug, subchapterSlug, name, objectivesTotal}] }
+}
+
+export function fetchObjectives(workspaceSlug, threadSlug) {
+  return getJson(
+    `/objectives?workspace=${encodeURIComponent(workspaceSlug)}&thread=${encodeURIComponent(threadSlug)}`
+  );
+  // → { workspace, thread, objectives: [{id, slug, title, description, orderIndex}] }
+}
+
+export function fetchCourse(workspaceSlug, threadSlug, objSlug) {
+  return getJson(
+    `/course?workspace=${encodeURIComponent(workspaceSlug)}&thread=${encodeURIComponent(threadSlug)}&obj=${encodeURIComponent(objSlug)}`
+  );
+  // → { workspace, thread, objective, fiche: {id, content}, extras: {mindmap, video, interactive_video} }
+}
+
+// ----- Activities & render -----
+
+export function fetchExercises(workspaceSlug, threadSlug, objSlug, bloom) {
+  return getJson(
+    `/exercises?workspace=${encodeURIComponent(workspaceSlug)}&thread=${encodeURIComponent(threadSlug)}&obj=${encodeURIComponent(objSlug)}&bloom=${encodeURIComponent(bloom)}`
+  );
+  // → { objective, bloom, exercises: [{id, moduleType, ...}] }
+}
+
+export function fetchRender(activityId, provider) {
+  const qs = provider ? `?provider=${encodeURIComponent(provider)}` : '';
+  return getJson(`/activity/${activityId}/render${qs}`);
+  // → { provider, iframeUrl, label, openUrl, available, markdown?, description?, videoUrl?, slides?, status? }
+}
+
+export function triggerGenerate(activityId, force = false) {
+  return postJson(`/exercises/${activityId}/generate`, { force });
+}
+
+// ----- Tracking exercices (user_exercises) -----
+// POST /api/v1/user/exercises — enregistre qu'un élève a fait un exercice.
+// Idempotent côté backend par (userId, activityId).
+export async function recordExercise(payload) {
+  const r = await fetch('/api/v1/user/exercises', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify(payload),
+  });
+  if (!r.ok) {
+    handleAuth401(r);
+    const txt = await r.text().catch(() => '');
+    throw new Error(`POST /user/exercises → ${r.status}: ${txt.slice(0, 120)}`);
+  }
+  return r.json();
+}
+
+// GET /api/v1/user/exercises/objectives?threadId=&userId= — progression par objectif.
+// → { objectives: [{ id, slug, title, attempted, correct, successRate, status }] }
+export async function fetchObjectiveProgress(threadId, userId) {
+  const qs = new URLSearchParams();
+  qs.set('threadId', String(threadId));
+  if (userId != null) qs.set('userId', String(userId));
+  const r = await fetch(`/api/v1/user/exercises/objectives?${qs.toString()}`, {
+    headers: authHeaders(),
+  });
+  if (!r.ok) {
+    handleAuth401(r);
+    return { objectives: [] };
+  }
+  return r.json();
+}
+
+// GET /api/v1/user/exercises/objectives/by-workspace?workspaceId=&userId=
+// Progression agrégée par thread pour tout le workspace (1 requête).
+// → { progress: { [threadId]: { total, validated, inProgress } } }
+export async function fetchObjectiveProgressByWorkspace(workspaceId, userId) {
+  const qs = new URLSearchParams();
+  qs.set('workspaceId', String(workspaceId));
+  if (userId != null) qs.set('userId', String(userId));
+  const r = await fetch(`/api/v1/user/exercises/objectives/by-workspace?${qs.toString()}`, {
+    headers: authHeaders(),
+  });
+  if (!r.ok) {
+    handleAuth401(r);
+    return { progress: {} };
+  }
+  return r.json();
+}
+
+// Lazy-create (ou récupère) une activity course extra (mindmap/video/...)
+// pour un objectif donné. Retour : { activityId, moduleType, hasContent }.
+// Si hasContent=false ET moduleType requiert un appel LLM (mindmap, video),
+// appelle ensuite triggerGenerate(activityId).
+export function ensureCourseExtra(workspaceSlug, threadKey, objSlug, moduleType) {
+  return postJson('/course/extra/ensure', {
+    workspace: workspaceSlug,
+    thread: threadKey,
+    obj: objSlug,
+    moduleType,
+  });
+}

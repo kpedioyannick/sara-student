@@ -1,0 +1,398 @@
+/* ============================================================
+   Sara — Design Tokens
+   Type · Color · Spacing · Radii · Shadows · Motion
+   ============================================================ */
+
+@import url('https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400;1,6..72,500&family=Manrope:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap');
+
+:root {
+  /* ----- TYPEFACES ---------------------------------------- */
+  --font-display: 'Newsreader', 'Iowan Old Style', Georgia, serif;
+  --font-ui:      'Manrope', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono:    'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
+
+  /* ----- TYPE SCALE (1.250 major third) ------------------- */
+  --t-xs:   12px;
+  --t-sm:   14px;
+  --t-base: 16px;
+  --t-md:   18px;
+  --t-lg:   22px;
+  --t-xl:   28px;
+  --t-2xl:  36px;
+  --t-3xl:  48px;
+  --t-4xl:  64px;
+  --t-5xl:  84px;
+
+  --lh-tight:  1.1;
+  --lh-snug:   1.25;
+  --lh-normal: 1.5;
+  --lh-relaxed:1.7;
+
+  --tracking-tight: -0.02em;
+  --tracking-snug:  -0.01em;
+  --tracking-wide:   0.04em;
+  --tracking-caps:   0.08em;
+
+  /* ----- INK / PAPER -------------------------------------- */
+  --paper:        #FAF7F0;   /* warm cream — page bg */
+  --paper-deep:   #F2EDE2;   /* darker paper for grouping */
+  --surface:      #FFFFFF;   /* cards, elevated surfaces */
+  --surface-sunk: #F6F2EA;   /* sunken / hover-on-paper */
+
+  --ink-900: #1A1814;        /* primary text (warm near-black) */
+  --ink-700: #3F3A33;
+  --ink-500: #6E665B;
+  --ink-400: #978F82;
+  --ink-300: #BFB7A8;
+  --ink-200: #DCD5C6;
+  --ink-100: #ECE6D8;
+
+  --line:        #E5DECF;    /* hairline border */
+  --line-strong: #D2C9B5;
+
+  /* ----- PRIMARY (Encre / Ink Blue) ----------------------- */
+  --primary-50:  #EEF1F8;
+  --primary-100: #D7DEEE;
+  --primary-200: #AEBDD9;
+  --primary-300: #7E92BD;
+  --primary-400: #4F6CA0;
+  --primary-500: #2B4A85;
+  --primary-600: #1B3A6E;   /* primary */
+  --primary-700: #142C55;
+  --primary-800: #0E1F3D;
+  --primary-900: #08152A;
+
+  /* ----- ACCENT (Gold Leaf) ------------------------------- */
+  --gold-100: #F8EBC6;
+  --gold-300: #E8C56F;
+  --gold-500: #C8932E;
+  --gold-700: #8E6516;
+
+  /* ----- BRAND GREEN (logo accent) ------------------------- */
+  --brand-green: #118C44;
+  --brand-green-50:  #E6F4EC;
+  --brand-green-100: #C8E7D3;
+  --brand-green-700: #0A5C2C;
+
+  /* ----- BLOOM TAXONOMY (activity colors) ----------------- */
+  /* Mémoriser — rose */
+  --bloom-rose-50:  #FFF1F4;
+  --bloom-rose-100: #FFE0E8;
+  --bloom-rose-300: #F9A8BE;
+  --bloom-rose-500: #EC4880;   /* Mémoriser */
+  --bloom-rose-700: #B11E55;
+  --bloom-rose-ink: #6A0F33;
+
+  /* Comprendre — amber */
+  --bloom-amber-50:  #FFF8EB;
+  --bloom-amber-100: #FCEBC2;
+  --bloom-amber-300: #F4C66B;
+  --bloom-amber-500: #E29412;  /* Comprendre */
+  --bloom-amber-700: #A56708;
+  --bloom-amber-ink: #5C3A02;
+
+  /* Appliquer — sky */
+  --bloom-sky-50:  #ECF6FE;
+  --bloom-sky-100: #CFE7FB;
+  --bloom-sky-300: #74B5EE;
+  --bloom-sky-500: #1684D6;    /* Appliquer */
+  --bloom-sky-700: #0A5A99;
+  --bloom-sky-ink: #03345C;
+
+  /* Analyser — violet */
+  --bloom-violet-50:  #F3EEFE;
+  --bloom-violet-100: #E1D5FB;
+  --bloom-violet-300: #B097ED;
+  --bloom-violet-500: #7A4FCB;   /* Analyser */
+  --bloom-violet-700: #50319A;
+  --bloom-violet-ink: #2A1A5C;
+
+  /* ----- CYCLE COLORS (one per scolaire cycle) ------------ */
+  --cycle-primaire-50:  #FFF1E7;
+  --cycle-primaire-300: #F5B27C;
+  --cycle-primaire-500: #E07A36;   /* CP–CM2 */
+  --cycle-primaire-ink: #6E2F0C;
+
+  --cycle-college-50:  #E8F3F0;
+  --cycle-college-300: #7BBFAE;
+  --cycle-college-500: #2F8A74;   /* 6e–3e */
+  --cycle-college-ink: #0F3D32;
+
+  --cycle-lycee-50:  #EFEBF7;
+  --cycle-lycee-300: #9D8DC9;
+  --cycle-lycee-500: #4E3A91;   /* 2nde–Terminale */
+  --cycle-lycee-ink: #1F143F;
+
+  /* ----- SEMANTIC ----------------------------------------- */
+  --success-50:  #E8F5EC;
+  --success-500: #2F9352;
+  --success-700: #1B5E33;
+
+  --warning-50:  #FFF3DE;
+  --warning-500: #D88A0E;
+
+  --danger-50:   #FCE9E5;
+  --danger-500:  #C8401E;
+
+  --info-50:     #E8F0FB;
+  --info-500:    #2360C4;
+
+  /* ----- SPACING (4px base) -------------------------------- */
+  --s-0:  0;
+  --s-1:  4px;
+  --s-2:  8px;
+  --s-3:  12px;
+  --s-4:  16px;
+  --s-5:  20px;
+  --s-6:  24px;
+  --s-8:  32px;
+  --s-10: 40px;
+  --s-12: 48px;
+  --s-16: 64px;
+  --s-20: 80px;
+  --s-24: 96px;
+
+  /* ----- RADIUS ------------------------------------------- */
+  --r-xs:    4px;
+  --r-sm:    6px;
+  --r-md:    10px;
+  --r-lg:    14px;
+  --r-xl:    20px;
+  --r-2xl:   28px;
+  --r-pill:  999px;
+
+  /* ----- ELEVATION ---------------------------------------- */
+  --shadow-xs:  0 1px 0 rgba(26, 24, 20, 0.04);
+  --shadow-sm:  0 1px 2px rgba(26, 24, 20, 0.06), 0 1px 0 rgba(26, 24, 20, 0.03);
+  --shadow-md:  0 2px 4px rgba(26, 24, 20, 0.05), 0 6px 16px -4px rgba(26, 24, 20, 0.08);
+  --shadow-lg:  0 4px 8px rgba(26, 24, 20, 0.06), 0 16px 32px -8px rgba(26, 24, 20, 0.12);
+  --shadow-xl:  0 8px 16px rgba(26, 24, 20, 0.08), 0 32px 64px -16px rgba(26, 24, 20, 0.18);
+  --shadow-inset: inset 0 1px 0 rgba(255, 255, 255, 0.6), inset 0 -1px 0 rgba(26, 24, 20, 0.05);
+
+  /* ----- BORDERS ------------------------------------------ */
+  --border-hair: 1px solid var(--line);
+  --border-soft: 1px solid var(--line-strong);
+
+  /* ----- MOTION ------------------------------------------- */
+  --ease-out:   cubic-bezier(0.2, 0.7, 0.2, 1);
+  --ease-in:    cubic-bezier(0.5, 0, 0.8, 0.4);
+  --ease-spring:cubic-bezier(0.34, 1.34, 0.64, 1);
+
+  --dur-fast:   140ms;
+  --dur-base:   220ms;
+  --dur-slow:   360ms;
+}
+
+/* ============================================================
+   SEMANTIC TYPE STYLES — apply directly to elements
+   ============================================================ */
+.t-display, .t-display-1 {
+  font-family: var(--font-display);
+  font-size: var(--t-5xl);
+  font-weight: 500;
+  line-height: var(--lh-tight);
+  letter-spacing: var(--tracking-tight);
+  color: var(--ink-900);
+}
+.t-display-2, h1 {
+  font-family: var(--font-display);
+  font-size: var(--t-4xl);
+  font-weight: 500;
+  line-height: var(--lh-tight);
+  letter-spacing: var(--tracking-tight);
+  color: var(--ink-900);
+}
+.t-h1, h2 {
+  font-family: var(--font-display);
+  font-size: var(--t-3xl);
+  font-weight: 500;
+  line-height: var(--lh-snug);
+  letter-spacing: var(--tracking-snug);
+  color: var(--ink-900);
+}
+.t-h2, h3 {
+  font-family: var(--font-display);
+  font-size: var(--t-2xl);
+  font-weight: 500;
+  line-height: var(--lh-snug);
+  color: var(--ink-900);
+}
+.t-h3, h4 {
+  font-family: var(--font-ui);
+  font-size: var(--t-xl);
+  font-weight: 700;
+  line-height: var(--lh-snug);
+  color: var(--ink-900);
+}
+.t-h4 {
+  font-family: var(--font-ui);
+  font-size: var(--t-lg);
+  font-weight: 700;
+  line-height: var(--lh-snug);
+  color: var(--ink-900);
+}
+.t-body, p {
+  font-family: var(--font-ui);
+  font-size: var(--t-base);
+  font-weight: 400;
+  line-height: var(--lh-relaxed);
+  color: var(--ink-700);
+}
+.t-body-lg {
+  font-family: var(--font-ui);
+  font-size: var(--t-md);
+  font-weight: 400;
+  line-height: var(--lh-relaxed);
+  color: var(--ink-700);
+}
+.t-small, small {
+  font-family: var(--font-ui);
+  font-size: var(--t-sm);
+  font-weight: 500;
+  line-height: var(--lh-normal);
+  color: var(--ink-500);
+}
+.t-caption {
+  font-family: var(--font-ui);
+  font-size: var(--t-xs);
+  font-weight: 600;
+  line-height: var(--lh-normal);
+  letter-spacing: var(--tracking-caps);
+  text-transform: uppercase;
+  color: var(--ink-500);
+}
+.t-eyebrow {
+  font-family: var(--font-ui);
+  font-size: var(--t-xs);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: var(--tracking-caps);
+  text-transform: uppercase;
+  color: var(--primary-600);
+}
+.t-mono, code, kbd {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  font-weight: 500;
+}
+.t-serif-italic {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 400;
+  color: var(--ink-700);
+}
+
+/* base */
+html, body {
+  font-family: var(--font-ui);
+  font-size: var(--t-base);
+  color: var(--ink-900);
+  background: var(--paper);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ============================================================
+   Styles fiche markdown (.fiche-md) — Sara
+   Rendu de course.fiche.content via marked
+   ============================================================ */
+
+/* Fiche en sections (JSON { sections:[{ kind, title, summary, body }] }) */
+.fiche-sections { display: flex; flex-direction: column; gap: 28px; }
+.fiche-section { display: flex; flex-direction: column; }
+.fiche-section-title { font-family: var(--font-display); font-size: 24px; font-weight: 500; color: var(--primary-700); margin: 0 0 6px; letter-spacing: var(--tracking-tight); line-height: 1.2; }
+.fiche-section-summary { font-family: var(--font-display); font-style: italic; color: var(--ink-900); margin: 0 0 12px; padding: 8px 16px; border-left: 3px solid var(--gold-500); background: var(--gold-100); border-radius: 0 var(--r-sm) var(--r-sm) 0; font-size: var(--t-md); }
+
+.fiche-md { font-family: var(--font-ui); color: var(--ink-700); line-height: var(--lh-relaxed); font-size: var(--t-base); }
+.fiche-md h1 { font-family: var(--font-display); font-size: 26px; font-weight: 500; color: var(--primary-700); margin: 0 0 14px; letter-spacing: var(--tracking-tight); line-height: 1.15; }
+.fiche-md h2 { font-family: var(--font-display); font-size: 24px; font-weight: 500; color: var(--primary-700); margin: 28px 0 12px; letter-spacing: var(--tracking-tight); line-height: 1.2; }
+.fiche-md h3 { font-family: var(--font-display); font-size: var(--t-lg); font-weight: 500; color: var(--ink-900); margin: 22px 0 10px; }
+.fiche-md p { margin: 0 0 14px; color: var(--ink-700); }
+.fiche-md ul, .fiche-md ol { padding-left: 22px; margin: 0 0 14px; }
+.fiche-md li { margin-bottom: 6px; }
+.fiche-md strong { color: var(--ink-900); font-weight: 700; }
+.fiche-md em { color: var(--ink-700); font-style: italic; }
+.fiche-md code { font-family: var(--font-mono); font-size: 0.9em; background: var(--surface-sunk); padding: 2px 6px; border-radius: var(--r-xs); color: var(--primary-700); }
+.fiche-md pre { background: var(--ink-900); color: var(--paper); padding: 14px 18px; border-radius: var(--r-md); font-family: var(--font-mono); font-size: 13.5px; line-height: 1.55; margin: 18px 0; overflow: auto; }
+.fiche-md pre code { background: transparent; color: inherit; padding: 0; }
+.fiche-md blockquote { border-left: 3px solid var(--gold-500); margin: 18px 0; padding: 12px 20px; background: var(--gold-100); color: var(--ink-900); font-style: italic; font-family: var(--font-display); font-size: var(--t-md); border-radius: 0 var(--r-sm) var(--r-sm) 0; }
+.fiche-md table { width: 100%; border-collapse: collapse; margin: 18px 0; font-size: 14px; }
+.fiche-md th, .fiche-md td { padding: 10px 14px; border: 1px solid var(--line); text-align: left; }
+.fiche-md th { background: var(--paper-deep); color: var(--ink-900); font-weight: 600; }
+.fiche-md a { color: var(--primary-600); text-decoration: underline; text-underline-offset: 2px; }
+.fiche-md a:hover { color: var(--primary-700); }
+.fiche-md hr { border: none; border-top: 1px solid var(--line); margin: 28px 0; }
+
+
+/* Responsive — nav labels cachés sur petit écran */
+.sara-navlabel { display: inline; }
+@media (max-width: 480px) {
+  .sara-navlabel { display: none; }
+}
+
+
+/* ────────────────────────────────────────────────────────────────────────
+ * Defensive RWD pour fiche LLM-generated : empêche tout enfant de la fiche
+ * de déborder horizontalement. Chaque type d'élément a sa stratégie propre
+ * (texte wrap, table scroll, image resize) plutôt qu'un scroll global qui
+ * casserait la lecture verticale.
+ * ──────────────────────────────────────────────────────────────────────── */
+.fiche-md { max-width: 100%; overflow-wrap: break-word; }
+
+/* Texte : wrap agressif sur URLs/mots très longs */
+.fiche-md p,
+.fiche-md li,
+.fiche-md blockquote,
+.fiche-md h1, .fiche-md h2, .fiche-md h3, .fiche-md h4, .fiche-md h5 {
+  overflow-wrap: anywhere;
+  word-break: normal;
+  max-width: 100%;
+}
+
+/* Tables : scroll horizontal LOCAL si trop larges (pas le conteneur global) */
+.fiche-md table {
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
+  width: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Code blocks : wrap si possible, sinon scroll horizontal local */
+.fiche-md pre {
+  max-width: 100%;
+  overflow-x: auto;
+  white-space: pre;
+  word-break: normal;
+}
+.fiche-md code:not(pre code) {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Images / vidéos / iframes : ne dépassent jamais leur conteneur */
+.fiche-md img,
+.fiche-md video,
+.fiche-md iframe,
+.fiche-md svg {
+  max-width: 100%;
+  height: auto;
+}
+
+/* LaTeX inline (rendu par KaTeX ou marked) : scroll horizontal si trop long */
+.fiche-md .katex-display,
+.fiche-md .math,
+.fiche-md .math-inline,
+.fiche-md .MJXc-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* Listes : ne créent pas de débordement à cause du padding-left */
+.fiche-md ul,
+.fiche-md ol {
+  max-width: 100%;
+  padding-left: 22px;
+  box-sizing: border-box;
+}
