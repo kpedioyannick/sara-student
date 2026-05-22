@@ -51,8 +51,11 @@ function getContentButtons(t) {
   ];
 }
 
-function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubject, currentThread, chapterTitle, course, onBack, onPrev, onNext, onLaunchActivity, onLaunchContent, onLaunchObjectiveExam, onRefetchCourse, refreshSignal }) {
+function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubject, currentThread, chapterTitle, course, onBack, onPrev, onNext, onLaunchActivity, onLaunchContent, onLaunchObjectiveExam, onRefetchCourse, refreshSignal, guest = false, onRequireAuth }) {
   const { t } = useTranslation();
+  // Mode invité : tout bouton « connecté » déclenche la modal d'auth au lieu de
+  // son action. gate(fn) renvoie le handler à brancher selon le mode.
+  const gate = (fn) => (guest ? () => onRequireAuth?.() : fn);
   const BLOOM = getBloomList(t);
   const CONTENT_BUTTONS = getContentButtons(t);
   const objective = course?.objective || objectives[objectiveIndex] || null;
@@ -233,7 +236,7 @@ function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubje
 
       {/* Breadcrumb */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--ink-500)', marginBottom: 16 }}>
-        <button onClick={onBack} style={{
+        <button onClick={gate(onBack)} style={{
           background: 'none', border: 'none', cursor: 'pointer',
           color: 'var(--ink-500)', fontSize: 13, padding: 0,
           display: 'inline-flex', alignItems: 'center', gap: 4, fontFamily: 'var(--font-ui)',
@@ -253,7 +256,7 @@ function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubje
         overflow: 'hidden',
       }}>
         <button
-          onClick={onPrev}
+          onClick={gate(onPrev)}
           disabled={objectiveIndex === 0}
           aria-label={t('fiche.objectivePrev')}
           title={t('fiche.objectivePrev')}
@@ -290,7 +293,7 @@ function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubje
           </div>
         </div>
         <button
-          onClick={onNext}
+          onClick={gate(onNext)}
           disabled={objectiveIndex >= total - 1}
           aria-label={t('fiche.objectiveNext')}
           title={t('fiche.objectiveNext')}
@@ -344,7 +347,7 @@ function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubje
             </div>
             {workspaceSlug && threadKey && (
               <button
-                onClick={handleToggleFavorite}
+                onClick={gate(handleToggleFavorite)}
                 disabled={favoriteBusy}
                 aria-label={isFavorited ? t('fiche.favorite.alreadyPlanned') : t('fiche.favorite.add')}
                 title={isFavorited ? t('fiche.favorite.alreadyPlanned') : t('fiche.favorite.add')}
@@ -398,7 +401,7 @@ function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubje
                     key={b.key}
                     button={b}
                     requirementMissing={requirementMissing}
-                    onClick={() => onLaunchContent?.(b.key, course?.extras?.[b.key] || null)}
+                    onClick={gate(() => onLaunchContent?.(b.key, course?.extras?.[b.key] || null))}
                   />
                 );
               })}
@@ -414,11 +417,11 @@ function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubje
               scrollSnapType: 'x mandatory', WebkitOverflowScrolling: 'touch',
             }}>
               {BLOOM.map((b) => (
-                <BloomButton key={b.id} mode={b} onClick={() => onLaunchActivity(b)} />
+                <BloomButton key={b.id} mode={b} onClick={gate(() => onLaunchActivity(b))} />
               ))}
               {/* Examen de l'objectif : distinct des niveaux Bloom (badge "Examen").
                   Génère à la volée un H5P InteractiveBook via onLaunchObjectiveExam. */}
-              <ExamButton onClick={() => onLaunchObjectiveExam?.()} />
+              <ExamButton onClick={gate(() => onLaunchObjectiveExam?.())} />
             </div>
           </div>
         </>

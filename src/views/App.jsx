@@ -94,10 +94,14 @@ function buildBloomMode(id, t) {
 //  - openChapterSheet  → fetchObjectives(workspace, thread)
 //  - openObjective     → fetchCourse(workspace, thread, objSlug)
 
-function App({ onLogout }) {
+function App({ onLogout, guest = false, onRequestAuth }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
+  // Mode invité (lien public /go/) : modal d'auth au clic sur un bouton connecté,
+  // + mémoire de l'activité du lien pour le bouton « revenir à mon exercice ».
+  const [authPromptOpen, setAuthPromptOpen] = useState(false);
+  const guestActivityRef = useRef(null);
   // Intention de la prochaine écriture d'URL : 'push' (avance = nouvelle entrée
   // d'historique) ou 'replace' (retour/latéral = pas de nouvelle entrée). Évite
   // que les boutons "retour" et Préc/Suiv empilent des entrées au lieu de dépiler.
@@ -146,11 +150,53 @@ function App({ onLogout }) {
   //   #/s/<workspaceSlug>/<threadKey>/<objSlug>  → fiche
   const [urlBootstrapped, setUrlBootstrapped] = useState(false);
 
+  // Amorce l'état jusqu'à un objectif (classe→matière→chapitre→objectif→course)
+  // SANS toucher l'URL. Utilisé par le lien public /go/ (en mode invité on ne
+  // peut pas rediriger vers /s/… qui n'est pas une route publique).
+  async function bootstrapToObjective(workspaceSlug, threadKey, objSlug) {
+    const cls = findClass(catalog, classFromWorkspaceSlug(workspaceSlug));
+    if (!cls) return false;
+    setCurrentClass(cls);
+    const subjList = (await fetchSubjects(cls.classSlug)).subjects || [];
+    setSubjects(subjList);
+    const subj = subjList.find((s) => s.slug === workspaceSlug);
+    if (!subj) return false;
+    setCurrentSubject(subj);
+    const thList = (await fetchThreads(subj.slug)).threads || [];
+    setThreads(thList);
+    const t = thList.find((th) => th.slug === threadKey || th.subchapterSlug === threadKey);
+    if (!t) return false;
+    setCurrentThread(t);
+    const key = t.subchapterSlug || t.slug;
+    const objs = (await fetchObjectives(subj.slug, key)).objectives || [];
+    setThreadObjectives(objs);
+    const idx = objs.findIndex((o) => o.slug === objSlug);
+    if (idx < 0) return false;
+    setObjectiveIndex(idx);
+    try { setCourse(await fetchCourse(subj.slug, key, objSlug)); } catch (_) { setCourse(null); }
+    setScreen('fiche');
+    return true;
+  }
+
   // Sync state ←→ URL. Appelée au boot + à chaque popstate (back/forward
   // navigateur). On dérive le state complet depuis location.pathname.
   async function syncFromUrl() {
     if (!catalog) return;
     const parts = location.pathname.split('/').filter(Boolean);
+    // Cas PUBLIC /go/activity[?exercice=<id>] : mode invité, on amorce la fiche
+    // + l'activité sans changer l'URL (qui doit rester /go/ pour le mode public).
+    if (parts[0] === 'go' && parts[1] === 'activity') {
+      const exo = new URLSearchParams(location.search).get('exercice');
+      if (!exo) { setScreen('cycle-picker'); return; }
+      try {
+        const ctx = await fetchActivityContext(Number(exo));
+        if (ctx?.workspaceSlug && ctx?.threadKey && ctx?.objSlug) {
+          const ok = await bootstrapToObjective(ctx.workspaceSlug, ctx.threadKey, ctx.objSlug);
+          if (ok) { guestActivityRef.current = ctx; pendingActivityRef.current = ctx; }
+        }
+      } catch (_) {}
+      return;
+    }
     // Cas / : home picker, SAUF si l'élève a déjà choisi sa classe (userSettings.classe)
     // → redirige direct vers /cycle/<classe> pour atterrir sur SubjectView.
     if (parts.length === 0) {
@@ -307,6 +353,7 @@ function App({ onLogout }) {
   // ─── state → URL (écrit l'URL quand le state change) ──────
   useEffect(() => {
     if (!urlBootstrapped) return;
+    if (guest) return; // mode invité : l'URL reste /go/… (route publique), on n'y touche pas
     let target = '/';
     if (screen === 'fiche' && currentSubject && currentThread && threadObjectives[objectiveIndex]) {
       const tKey = currentThread.subchapterSlug || currentThread.slug;
@@ -602,11 +649,11 @@ function App({ onLogout }) {
       {screen !== 'cycle-picker' && (
         <TopNav
           currentClass={currentClass}
-          onLogo={goBackToCycle}
-          onChangeClass={goBackToCycle}
-          onLogout={onLogout}
-          onOpenPlanning={() => setPlanningOpen(true)}
-          onOpenNotifications={() => setNotificationsOpen(true)}
+          onLogo={guest ? () => setAuthPromptOpen(true) : goBackToCycle}
+          onChangeClass={guest ? () => setAuthPromptOpen(true) : goBackToCycle}
+          onLogout={guest ? () => setAuthPromptOpen(true) : onLogout}
+          onOpenPlanning={guest ? () => setAuthPromptOpen(true) : () => setPlanningOpen(true)}
+          onOpenNotifications={guest ? () => setAuthPromptOpen(true) : () => setNotificationsOpen(true)}
           notificationsRefreshKey={notifRefreshKey}
         />
       )}
@@ -635,6 +682,8 @@ function App({ onLogout }) {
           chapterTitle={currentThread?.name || ''}
           course={course}
           refreshSignal={coachRefresh}
+          guest={guest}
+          onRequireAuth={() => setAuthPromptOpen(true)}
           onBack={goBackToSubject}
           onPrev={() => navigateObjective(Math.max(0, objectiveIndex - 1))}
           onNext={() => navigateObjective(Math.min(threadObjectives.length - 1, objectiveIndex + 1))}
@@ -731,6 +780,26 @@ function App({ onLogout }) {
         sheetOpen={sheetOpen}
         setSheetOpen={setSheetOpen}
       />
+
+      {guest && authPromptOpen && (
+        <AuthPromptModal
+          onLogin={() => { setAuthPromptOpen(false); onRequestAuth?.('login'); }}
+          onRegister={() => { setAuthPromptOpen(false); onRequestAuth?.('register'); }}
+          onBackToExercise={() => {
+            setAuthPromptOpen(false);
+            const ctx = guestActivityRef.current;
+            if (!ctx) return;
+            if (ctx.activityType === 'exercise') {
+              setTargetActivityId(ctx.activityId);
+              setActiveBloom(buildBloomMode(ctx.bloom, t));
+            } else if (ctx.moduleType !== 'fiche') {
+              setActiveContent({ moduleType: ctx.moduleType, activityId: ctx.activityId });
+            }
+          }}
+          canReturn={!!guestActivityRef.current}
+          onDismiss={() => setAuthPromptOpen(false)}
+        />
+      )}
     </>
   );
 }
@@ -782,6 +851,7 @@ function DemoNav({ screen, setScreen, sheetOpen, setSheetOpen }) {
 // Wrap App with auth gate: if no token in localStorage, render AuthShell.
 // On successful auth, swap to <App />. Logout clears token and bounces back here.
 function AuthGate() {
+  const location = useLocation();
   // Au boot, consomme un éventuel ?google_token=… posé par le callback OAuth.
   const [oauthError, setOauthError] = useState(() => {
     const consumed = consumeOAuthRedirect();
@@ -789,6 +859,9 @@ function AuthGate() {
   });
   const [authed, setAuthed] = useState(() => !!getToken());
   const [sessionExpired, setSessionExpired] = useState(false);
+  // Mode public : un visiteur d'un lien /go/ qui clique « se connecter / s'inscrire »
+  // → on bascule sur l'AuthShell à la bonne vue. null = pas de demande d'auth.
+  const [authView, setAuthView] = useState(null);
 
   // Écoute 'sara:session-expired' émis par api.js/schedule.js sur 401 (token
   // expiré ou invalide). Affiche une modal sans casser la nav en cours :
@@ -805,11 +878,25 @@ function AuthGate() {
     setAuthed(false);
   }
 
+  // Route publique /go/… : on laisse entrer SANS login (mode invité, lecture).
+  // L'app s'ouvre en `guest` ; les boutons connectés déclencheront la modal d'auth.
+  const isPublicRoute = location.pathname.startsWith('/go/');
+  if (!authed && isPublicRoute && !authView) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
+          <App guest onRequestAuth={(v) => setAuthView(v || 'login')} />
+        </div>
+        <LegalFooter />
+      </div>
+    );
+  }
+
   if (!authed) {
     return (
       <>
         {oauthError && <OAuthErrorBanner err={oauthError} onClose={() => setOauthError(null)} />}
-        <AuthShell onAuthenticated={() => setAuthed(true)} />
+        <AuthShell initialView={authView || 'login'} onAuthenticated={() => { setAuthed(true); setAuthView(null); }} />
       </>
     );
   }
@@ -843,6 +930,54 @@ function OAuthErrorBanner({ err, onClose }) {
       zIndex: 1000, cursor: 'pointer',
     }} onClick={onClose}>
       {t('auth.google.oauthFailed', { err })}
+    </div>
+  );
+}
+
+// Modal d'auth pour le mode invité (lien public /go/) : tout bouton connecté
+// l'ouvre. 3 issues : se connecter, s'inscrire, revenir à l'exercice (le right-
+// sheet ayant pu être fermé).
+function AuthPromptModal({ onLogin, onRegister, onBackToExercise, canReturn, onDismiss }) {
+  const { t } = useTranslation();
+  const btnBase = {
+    padding: '11px 16px', borderRadius: 'var(--r-sm)',
+    fontFamily: 'var(--font-ui)', fontSize: 14.5, fontWeight: 600, cursor: 'pointer',
+    border: 'none', width: '100%',
+  };
+  return (
+    <div
+      onClick={onDismiss}
+      style={{
+        position: 'fixed', inset: 0, background: 'rgba(26,24,20,0.45)', zIndex: 300,
+        display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20,
+        fontFamily: 'var(--font-ui)',
+      }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          background: 'var(--surface)', borderRadius: 'var(--r-lg)', boxShadow: 'var(--shadow-xl)',
+          width: 'min(420px, 100%)', padding: 24, display: 'flex', flexDirection: 'column', gap: 14,
+        }}
+      >
+        <h3 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: 22, fontWeight: 500, color: 'var(--ink-900)' }}>
+          {t('guest.prompt.title')}
+        </h3>
+        <p style={{ margin: 0, fontSize: 13.5, color: 'var(--ink-500)', lineHeight: 1.5 }}>
+          {t('guest.prompt.subtitle')}
+        </p>
+        <button style={{ ...btnBase, background: 'var(--primary-600)', color: 'white' }} onClick={onRegister}>
+          {t('guest.prompt.register')}
+        </button>
+        <button style={{ ...btnBase, background: 'var(--surface-sunk)', color: 'var(--ink-900)', border: '1px solid var(--line-strong)' }} onClick={onLogin}>
+          {t('guest.prompt.login')}
+        </button>
+        {canReturn && (
+          <button style={{ ...btnBase, background: 'none', color: 'var(--ink-500)', fontWeight: 500 }} onClick={onBackToExercise}>
+            {t('guest.prompt.back')}
+          </button>
+        )}
+      </div>
     </div>
   );
 }

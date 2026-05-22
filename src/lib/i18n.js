@@ -167,6 +167,11 @@ const dict = {
     'subject.newChapter.createAnyway': 'Créer quand même « {title} »',
     'subject.newChapter.back': 'Modifier le titre',
     'subject.thisSubjectFallback': 'cette matière',
+    'guest.prompt.title': 'Crée un compte pour continuer',
+    'guest.prompt.subtitle': 'Cette action nécessite un compte. Inscris-toi, connecte-toi, ou reviens à ton exercice.',
+    'guest.prompt.register': "S'inscrire",
+    'guest.prompt.login': 'Se connecter',
+    'guest.prompt.back': 'Revenir à mon exercice',
 
     // ─── ChapterSheet ───
     'chapter.eyebrow': 'Objectifs',
@@ -559,6 +564,11 @@ const dict = {
     'subject.newChapter.createAnyway': 'Create “{title}” anyway',
     'subject.newChapter.back': 'Edit title',
     'subject.thisSubjectFallback': 'this subject',
+    'guest.prompt.title': 'Create an account to continue',
+    'guest.prompt.subtitle': 'This action needs an account. Sign up, log in, or go back to your exercise.',
+    'guest.prompt.register': 'Sign up',
+    'guest.prompt.login': 'Log in',
+    'guest.prompt.back': 'Back to my exercise',
 
     // ─── ChapterSheet ───
     'chapter.eyebrow': 'Objectives',
