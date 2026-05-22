@@ -110,6 +110,25 @@ export async function createChapterLLM(workspaceSlug, title) {
   return data; // { thread, originalTitle, cleanedTitle }
 }
 
+// Recherche chapitres + objectifs (endpoint AnythingLLM customisé Sara).
+// Sert à éviter les doublons : avant de créer un chapitre, on montre à l'élève
+// les chapitres/objectifs proches déjà existants.
+// → { workspaces:[{slug,name}],
+//     threads:[{slug,name,workspace:{slug,name},matchedObjectives?:[string]}] }
+export async function searchChapters(searchTerm) {
+  const r = await fetch('/api/workspace/search', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({ searchTerm }),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    handleAuth401(r);
+    throw new Error(data?.error || `HTTP ${r.status}`);
+  }
+  return data;
+}
+
 // ----- Auth -----
 
 // Inscription via /api/sara/register (backend Sara). Crée user + auto-link
@@ -185,6 +204,13 @@ export function fetchExercises(workspaceSlug, threadSlug, objSlug, bloom) {
   // → { objective, bloom, exercises: [{id, moduleType, ...}] }
 }
 
+// Contexte d'une activité par son seul id (matière/chapitre/objectif/bloom/type).
+// Sert au lien profond /a/<id> pour amorcer la nav puis ouvrir la bonne surface.
+// → { activityId, activityType, moduleType, bloom, workspaceSlug, threadKey, threadSlug, objSlug, objectiveTitle }
+export function fetchActivityContext(activityId) {
+  return getJson(`/activity/${encodeURIComponent(activityId)}/context`);
+}
+
 export function fetchRender(activityId, provider) {
   const qs = provider ? `?provider=${encodeURIComponent(provider)}` : '';
   return getJson(`/activity/${activityId}/render${qs}`);
@@ -255,5 +281,14 @@ export function ensureCourseExtra(workspaceSlug, threadKey, objSlug, moduleType)
     thread: threadKey,
     obj: objSlug,
     moduleType,
+  });
+}
+
+// Lazy-create (ou récupère) l'examen de CHAPITRE (moduleType chapter_exam) au
+// niveau du thread (sans objectif). Retour : { activityId, moduleType, hasContent }.
+export function ensureChapterExam(workspaceSlug, threadKey) {
+  return postJson('/course/chapter-exam/ensure', {
+    workspace: workspaceSlug,
+    thread: threadKey,
   });
 }

@@ -41,14 +41,17 @@ function getContentButtons(t) {
       sub: t('content.interactiveVideo.sub'),
       bg: '#E6DCFA', bgHover: '#D5C5F3', fg: '#2A1A5C', accent: '#7A4FCB',
       requires: 'video', requiresHint: t('content.dependsHint') },
-    { key: 'interactive_book',   label: t('content.interactiveBook.label'), emoji: '📖',
-      sub: t('content.interactiveBook.sub'),
-      bg: '#FFE0CC', bgHover: '#FFCBA8', fg: '#5C1F02', accent: '#C2410C',
-      comingSoon: true },
+    { key: 'video_course',       label: t('content.videoCourse.label'), emoji: '🎞️',
+      sub: t('content.videoCourse.sub'),
+      bg: '#FFE8D1', bgHover: '#FFD9B3', fg: '#5B2E07', accent: '#E08A36' },
+    { key: 'interactive_video_course', label: t('content.interactiveVideoCourse.label'), emoji: '✨',
+      sub: t('content.interactiveVideoCourse.sub'),
+      bg: '#EAE0FB', bgHover: '#DAC9F5', fg: '#2A1A5C', accent: '#8458D0',
+      requires: 'video_course', requiresHint: t('content.dependsHint') },
   ];
 }
 
-function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubject, currentThread, chapterTitle, course, onBack, onPrev, onNext, onLaunchActivity, onLaunchContent, onRefetchCourse, refreshSignal }) {
+function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubject, currentThread, chapterTitle, course, onBack, onPrev, onNext, onLaunchActivity, onLaunchContent, onLaunchObjectiveExam, onRefetchCourse, refreshSignal }) {
   const { t } = useTranslation();
   const BLOOM = getBloomList(t);
   const CONTENT_BUTTONS = getContentButtons(t);
@@ -413,6 +416,9 @@ function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubje
               {BLOOM.map((b) => (
                 <BloomButton key={b.id} mode={b} onClick={() => onLaunchActivity(b)} />
               ))}
+              {/* Examen de l'objectif : distinct des niveaux Bloom (badge "Examen").
+                  Génère à la volée un H5P InteractiveBook via onLaunchObjectiveExam. */}
+              <ExamButton onClick={() => onLaunchObjectiveExam?.()} />
             </div>
           </div>
         </>
@@ -458,6 +464,34 @@ function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubje
 // pour le body, etc. (cf. .fiche-md dans sara-design.css à compléter).
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
+import katex from 'katex';
+
+// Rend une formule LaTeX en HTML KaTeX (output html-only → DOMPurify n'en strip
+// rien). throwOnError:false : une formule cassée retombe en texte au lieu de
+// faire planter le rendu.
+function renderKatex(tex, displayMode) {
+  try {
+    return katex.renderToString(tex.trim(), { displayMode, throwOnError: false, output: 'html' });
+  } catch (_) {
+    return displayMode ? `$$${tex}$$` : `\\(${tex}\\)`;
+  }
+}
+
+// Le LLM met du LaTeX `\(…\)` (inline) et `$$…$$` / `\[…\]` (display) dans le
+// markdown. On EXTRAIT ces formules AVANT `marked` (sinon il interprète les
+// `_`, `*`, `\` des formules), on les rend via KaTeX, puis on réinsère le HTML
+// aux placeholders APRÈS le markdown. Sanitisation finale (contenu LLM non fiable).
+function withMath(md, renderInner) {
+  const store = [];
+  const stash = (html) => { const tok = `@@KMATH${store.length}@@`; store.push(html); return tok; };
+  const protectedMd = String(md)
+    .replace(/\$\$([\s\S]+?)\$\$/g, (_, t) => stash(renderKatex(t, true)))
+    .replace(/\\\[([\s\S]+?)\\\]/g, (_, t) => stash(renderKatex(t, true)))
+    .replace(/\\\(([\s\S]+?)\\\)/g, (_, t) => stash(renderKatex(t, false)));
+  const html = renderInner(protectedMd)
+    .replace(/@@KMATH(\d+)@@/g, (_, i) => store[Number(i)] ?? '');
+  return DOMPurify.sanitize(html);
+}
 
 // La fiche est stockée en JSON { title, sections:[{ kind, title, summary, body }] }
 // où `body` est du markdown. On rend chaque section ; fallback markdown brut si
@@ -465,9 +499,18 @@ import DOMPurify from 'dompurify';
 function renderMarkdown(md) {
   if (!md) return '';
   try {
-    // marked produit du HTML ; la fiche vient du LLM/DB (non fiable) →
-    // sanitisation obligatoire avant injection (anti-XSS).
-    return DOMPurify.sanitize(marked.parse(md, { breaks: true, gfm: true }));
+    return withMath(md, (s) => marked.parse(s, { breaks: true, gfm: true }));
+  } catch (_) {
+    return String(md).replace(/[<>]/g, '');
+  }
+}
+
+// Variante inline (pas de bloc <p>) pour les champs courts comme `summary`,
+// qui contiennent du **gras** et du LaTeX et étaient rendus en texte brut.
+function renderInlineMarkdown(md) {
+  if (!md) return '';
+  try {
+    return withMath(md, (s) => marked.parseInline(s, { breaks: true, gfm: true }));
   } catch (_) {
     return String(md).replace(/[<>]/g, '');
   }
@@ -498,7 +541,12 @@ function FicheContent({ content }) {
       {fiche.sections.map((s, i) => (
         <section key={i} className="fiche-section">
           {s.title && <h2 className="fiche-section-title">{s.title}</h2>}
-          {s.summary && <p className="fiche-section-summary">{s.summary}</p>}
+          {s.summary && (
+            <p
+              className="fiche-section-summary"
+              dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(s.summary) }}
+            />
+          )}
           {s.body && (
             <div
               className="fiche-md"
@@ -586,6 +634,55 @@ function FichePending() {
         {t('fiche.pending.subtitle')}
       </div>
     </div>
+  );
+}
+
+// ----- Exam button -----------------------------------------------------
+// Examen de l'objectif : visuellement distinct des 4 boutons Bloom (ce n'est
+// PAS un niveau de Bloom mais une évaluation). Teinte graphite + badge "Examen".
+function ExamButton({ onClick }) {
+  const { t } = useTranslation();
+  const [hover, setHover] = React.useState(false);
+  return (
+    <button
+      onClick={onClick}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      style={{
+        background: hover ? '#2A2620' : '#34302A',
+        color: '#FBF7EF',
+        border: '1px solid #4A453D',
+        borderRadius: 'var(--r-lg)',
+        padding: '18px 16px',
+        cursor: 'pointer',
+        textAlign: 'left',
+        position: 'relative',
+        display: 'flex', flexDirection: 'column', gap: 4,
+        boxShadow: hover ? 'var(--shadow-md)' : 'var(--shadow-sm)',
+        transform: hover ? 'translateY(-2px)' : 'none',
+        transition: 'all 180ms var(--ease-out)',
+        fontFamily: 'var(--font-ui)',
+        minWidth: 200, flex: '0 0 auto',
+      }}
+    >
+      <span style={{ fontSize: 28, lineHeight: 1, marginBottom: 4 }}>📝</span>
+      <span style={{
+        fontFamily: 'var(--font-display)',
+        fontSize: 18, fontWeight: 500, letterSpacing: '-0.01em',
+        lineHeight: 1, color: '#FBF7EF',
+      }}>
+        {t('exam.objective.label')}
+      </span>
+      <span style={{ fontSize: 12.5, lineHeight: 1.35, opacity: 0.8 }}>
+        {t('exam.objective.sub')}
+      </span>
+      <span style={{
+        position: 'absolute', top: 10, right: 10,
+        fontSize: 9, fontWeight: 700, letterSpacing: '0.05em',
+        padding: '2px 6px', borderRadius: 4,
+        background: 'var(--gold-500)', color: '#34302A', textTransform: 'uppercase',
+      }}>{t('exam.badge')}</span>
+    </button>
   );
 }
 

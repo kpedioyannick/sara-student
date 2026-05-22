@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Card, Chip, Eyebrow, LIcon, ProgressBar } from '../lib/components';
-import { fetchThreads, createChapterLLM, fetchObjectiveProgressByWorkspace, getCurrentUser } from '../lib/api';
+import { fetchThreads, createChapterLLM, searchChapters, fetchObjectiveProgressByWorkspace, getCurrentUser } from '../lib/api';
 import { useTranslation } from '../lib/i18n';
 import { getSchedule } from '../lib/schedule';
 import { deriveStatus, isoDate, dayKeyFromDate } from '../lib/tasks';
@@ -15,9 +15,18 @@ const STREAK_RISK_HOUR = 17; // à partir de cette heure, on alerte sur la séri
 // Carte "+ Nouveau chapitre" en fin de grille → modal saisie titre → POST
 // /api/workspace/:slug/thread/new-llm (reformulation + création + seed objectifs
 // async). Auto-refresh toutes les 5s tant qu'un thread est pending|seeded.
-function SubjectView({ currentClass, subjects = [], onOpenChapter, onOpenPlanning }) {
+function SubjectView({ currentClass, subjects = [], currentSubject, onSelectSubject, onOpenChapter, onOpenObjective, onOpenPlanning }) {
   const { t } = useTranslation();
-  const [activeSubjectSlug, setActiveSubjectSlug] = useState(subjects[0]?.slug || null);
+  // L'onglet actif est piloté par `currentSubject` (dérivé de l'URL par App).
+  // Fallback subjects[0] uniquement si aucune matière n'est encore sélectionnée.
+  const [activeSubjectSlug, setActiveSubjectSlug] = useState(currentSubject?.slug || subjects[0]?.slug || null);
+
+  // Re-synchronise l'onglet quand l'URL change la matière (reload, back, lien direct).
+  useEffect(() => {
+    const slug = currentSubject?.slug;
+    if (slug && slug !== activeSubjectSlug) setActiveSubjectSlug(slug);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentSubject?.slug]);
 
   // ─── Coach : bandeau "aujourd'hui" (nb de séances à faire ce jour) ────────
   const [todayStats, setTodayStats] = useState({ dueCount: 0, lateCount: 0, failCount: 0 });
@@ -53,9 +62,12 @@ function SubjectView({ currentClass, subjects = [], onOpenChapter, onOpenPlannin
   useEffect(() => {
     if (!subjects.length) return;
     if (!activeSubjectSlug || !subjects.find((s) => s.slug === activeSubjectSlug)) {
-      setActiveSubjectSlug(subjects[0].slug);
+      // Préfère la matière de l'URL (currentSubject) si elle est valide, sinon
+      // la première — évite un flash sur la mauvaise matière au chargement.
+      const fromUrl = currentSubject?.slug && subjects.find((s) => s.slug === currentSubject.slug);
+      setActiveSubjectSlug(fromUrl ? currentSubject.slug : subjects[0].slug);
     }
-  }, [subjects, activeSubjectSlug]);
+  }, [subjects, activeSubjectSlug, currentSubject?.slug]);
 
   const reloadThreads = (slug) => {
     if (!slug) return Promise.resolve();
@@ -184,7 +196,7 @@ function SubjectView({ currentClass, subjects = [], onOpenChapter, onOpenPlannin
           {subjects.map((sub) => (
             <button
               key={sub.slug}
-              onClick={() => setActiveSubjectSlug(sub.slug)}
+              onClick={() => { setActiveSubjectSlug(sub.slug); onSelectSubject?.(sub); }}
               style={{
                 padding: '8px 16px',
                 borderRadius: 'var(--r-sm)',
@@ -231,9 +243,18 @@ function SubjectView({ currentClass, subjects = [], onOpenChapter, onOpenPlannin
 
       {creating && (
         <NewChapterModal
+          subjectSlug={activeSubjectSlug}
           subjectLabel={activeSubject?.shortName || activeSubject?.name || t('subject.thisSubjectFallback')}
           onCancel={() => setCreating(false)}
           onCreate={handleCreate}
+          onOpenExisting={(threadSlug) => {
+            setCreating(false);
+            onOpenChapter(activeSubjectSlug, threadSlug);
+          }}
+          onOpenObjective={(threadSlug, objectiveTitle) => {
+            setCreating(false);
+            onOpenObjective?.(activeSubjectSlug, threadSlug, objectiveTitle);
+          }}
         />
       )}
     </div>
@@ -350,19 +371,23 @@ function NewChapterCard({ onClick }) {
   );
 }
 
-function NewChapterModal({ subjectLabel, onCancel, onCreate }) {
+// Modal d'ajout de chapitre, en 2 temps :
+//  1. l'élève saisit un titre → on cherche d'abord (POST /workspace/search,
+//     filtré sur la matière courante) les chapitres/objectifs proches existants ;
+//  2. s'il y a des résultats, on les affiche (cliquables → ouvre l'existant)
+//     avant de proposer « Créer quand même ». S'il n'y a rien, on crée direct.
+// But : éviter les doublons quand l'élève ne voit pas un objectif déjà présent
+// ou confond chapitre et objectif.
+function NewChapterModal({ subjectSlug, subjectLabel, onCancel, onCreate, onOpenExisting, onOpenObjective }) {
   const { t } = useTranslation();
   const [title, setTitle] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(false);          // création en cours
+  const [searching, setSearching] = useState(false); // recherche en cours
+  const [results, setResults] = useState(null);     // null=pas cherché, []=rien, [..]=matches
   const [err, setErr] = useState(null);
 
-  async function handleSubmit(e) {
-    e.preventDefault();
+  async function doCreate() {
     setErr(null);
-    if (title.trim().length < 2) {
-      setErr(t('subject.newChapter.errTitleShort'));
-      return;
-    }
     setBusy(true);
     try {
       await onCreate(title.trim());
@@ -371,6 +396,39 @@ function NewChapterModal({ subjectLabel, onCancel, onCreate }) {
       setBusy(false);
     }
   }
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setErr(null);
+    const term = title.trim();
+    if (term.length < 2) {
+      setErr(t('subject.newChapter.errTitleShort'));
+      return;
+    }
+    setSearching(true);
+    try {
+      const data = await searchChapters(term);
+      // On ne garde que la matière courante (périmètre validé).
+      const matches = (data?.threads || []).filter(
+        (th) => th?.workspace?.slug === subjectSlug
+      );
+      if (matches.length === 0) {
+        // Rien de proche → on crée directement, sans étape intermédiaire.
+        setSearching(false);
+        await doCreate();
+        return;
+      }
+      setResults(matches);
+    } catch (_) {
+      // La recherche n'est qu'une aide : en cas d'échec, on crée quand même.
+      setSearching(false);
+      await doCreate();
+      return;
+    }
+    setSearching(false);
+  }
+
+  const showResults = Array.isArray(results) && results.length > 0;
 
   return (
     <div
@@ -389,7 +447,7 @@ function NewChapterModal({ subjectLabel, onCancel, onCreate }) {
         style={{
           background: 'var(--surface)', borderRadius: 'var(--r-lg)',
           boxShadow: 'var(--shadow-xl)',
-          width: 'min(460px, 100%)',
+          width: 'min(480px, 100%)', maxHeight: '85vh', overflowY: 'auto',
           padding: 24, display: 'flex', flexDirection: 'column', gap: 16,
         }}
       >
@@ -399,30 +457,98 @@ function NewChapterModal({ subjectLabel, onCancel, onCreate }) {
             margin: '8px 0 4px', fontFamily: 'var(--font-display)',
             fontSize: 22, fontWeight: 500, color: 'var(--ink-900)',
           }}>
-            {t('subject.newChapter.h3')}
+            {showResults ? t('subject.newChapter.foundTitle') : t('subject.newChapter.h3')}
           </h3>
           <p style={{ margin: 0, fontSize: 13.5, color: 'var(--ink-500)', lineHeight: 1.5 }}>
-            {t('subject.newChapter.subtitle', { subject: subjectLabel })}
+            {showResults
+              ? t('subject.newChapter.foundSubtitle', { subject: subjectLabel })
+              : t('subject.newChapter.subtitle', { subject: subjectLabel })}
           </p>
         </div>
 
-        <input
-          autoFocus
-          type="text"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          placeholder={t('subject.newChapter.placeholder')}
-          maxLength={120}
-          style={{
-            width: '100%', padding: '12px 14px', fontSize: 15,
-            fontFamily: 'var(--font-ui)',
-            background: 'var(--surface)',
-            border: '1px solid var(--line-strong)',
-            borderRadius: 'var(--r-sm)',
-            color: 'var(--ink-900)',
-            boxSizing: 'border-box',
-          }}
-        />
+        {!showResults && (
+          <input
+            autoFocus
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder={t('subject.newChapter.placeholder')}
+            maxLength={120}
+            style={{
+              width: '100%', padding: '12px 14px', fontSize: 15,
+              fontFamily: 'var(--font-ui)',
+              background: 'var(--surface)',
+              border: '1px solid var(--line-strong)',
+              borderRadius: 'var(--r-sm)',
+              color: 'var(--ink-900)',
+              boxSizing: 'border-box',
+            }}
+          />
+        )}
+
+        {showResults && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {results.map((th) => (
+              <div
+                key={th.slug}
+                style={{
+                  background: 'var(--surface-sunk)',
+                  border: '1px solid var(--line)',
+                  borderRadius: 'var(--r-md)',
+                  padding: '12px 14px',
+                  display: 'flex', flexDirection: 'column', gap: 6,
+                  fontFamily: 'var(--font-ui)',
+                }}
+              >
+                {/* Clic sur le chapitre → ouvre le right-sheet (liste complète des objectifs) */}
+                <button
+                  type="button"
+                  onClick={() => onOpenExisting(th.slug)}
+                  style={{
+                    textAlign: 'left', cursor: 'pointer', background: 'none', border: 'none', padding: 0,
+                    display: 'flex', alignItems: 'center', gap: 8,
+                    fontSize: 15, fontWeight: 600, color: 'var(--ink-900)',
+                    fontFamily: 'var(--font-ui)',
+                  }}
+                >
+                  <LIcon name="book-open" size={15} color="var(--primary-600)" />
+                  {th.name}
+                </button>
+                {Array.isArray(th.matchedObjectives) && th.matchedObjectives.length > 0 && (
+                  <>
+                    <span style={{
+                      fontSize: 11, fontWeight: 600, letterSpacing: '0.04em',
+                      textTransform: 'uppercase', color: 'var(--ink-500)',
+                    }}>{t('subject.newChapter.objectivesLabel')}</span>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      {/* Clic sur un objectif → ouvre directement sa fiche de révision */}
+                      {th.matchedObjectives.map((o, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          onClick={() => onOpenObjective?.(th.slug, o)}
+                          style={{
+                            textAlign: 'left', cursor: 'pointer',
+                            background: 'var(--surface)',
+                            border: '1px solid var(--line)',
+                            borderRadius: 'var(--r-sm)',
+                            padding: '7px 10px',
+                            display: 'flex', alignItems: 'center', gap: 8,
+                            fontFamily: 'var(--font-ui)', fontSize: 13,
+                            color: 'var(--ink-700)', lineHeight: 1.4,
+                          }}
+                        >
+                          <LIcon name="arrow-right" size={13} color="var(--primary-600)" />
+                          <span>{o}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
 
         {err && (
           <div style={{
@@ -432,25 +558,50 @@ function NewChapterModal({ subjectLabel, onCancel, onCreate }) {
           }}>{err}</div>
         )}
 
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 4 }}>
-          <button type="button" onClick={onCancel} disabled={busy} style={{
-            padding: '9px 16px',
-            background: 'var(--surface-sunk)', color: 'var(--ink-700)',
-            border: '1px solid var(--line)', borderRadius: 'var(--r-sm)',
-            fontFamily: 'var(--font-ui)', fontSize: 14, fontWeight: 600,
-            cursor: 'pointer',
-          }}>
-            {t('common.cancel')}
-          </button>
-          <button type="submit" disabled={busy} style={{
-            padding: '9px 16px',
-            background: 'var(--primary-600)', color: 'white',
-            border: 'none', borderRadius: 'var(--r-sm)',
-            fontFamily: 'var(--font-ui)', fontSize: 14, fontWeight: 600,
-            cursor: 'pointer', opacity: busy ? 0.6 : 1,
-          }}>
-            {busy ? t('common.creating') : t('subject.newChapter.create')}
-          </button>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 4, flexWrap: 'wrap' }}>
+          {showResults ? (
+            <>
+              <button type="button" onClick={() => { setResults(null); setErr(null); }} disabled={busy} style={{
+                padding: '9px 16px',
+                background: 'var(--surface-sunk)', color: 'var(--ink-700)',
+                border: '1px solid var(--line)', borderRadius: 'var(--r-sm)',
+                fontFamily: 'var(--font-ui)', fontSize: 14, fontWeight: 600,
+                cursor: 'pointer',
+              }}>
+                {t('subject.newChapter.back')}
+              </button>
+              <button type="button" onClick={doCreate} disabled={busy} style={{
+                padding: '9px 16px',
+                background: 'var(--primary-600)', color: 'white',
+                border: 'none', borderRadius: 'var(--r-sm)',
+                fontFamily: 'var(--font-ui)', fontSize: 14, fontWeight: 600,
+                cursor: 'pointer', opacity: busy ? 0.6 : 1,
+              }}>
+                {busy ? t('common.creating') : t('subject.newChapter.createAnyway', { title: title.trim() })}
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" onClick={onCancel} disabled={busy || searching} style={{
+                padding: '9px 16px',
+                background: 'var(--surface-sunk)', color: 'var(--ink-700)',
+                border: '1px solid var(--line)', borderRadius: 'var(--r-sm)',
+                fontFamily: 'var(--font-ui)', fontSize: 14, fontWeight: 600,
+                cursor: 'pointer',
+              }}>
+                {t('common.cancel')}
+              </button>
+              <button type="submit" disabled={busy || searching} style={{
+                padding: '9px 16px',
+                background: 'var(--primary-600)', color: 'white',
+                border: 'none', borderRadius: 'var(--r-sm)',
+                fontFamily: 'var(--font-ui)', fontSize: 14, fontWeight: 600,
+                cursor: 'pointer', opacity: (busy || searching) ? 0.6 : 1,
+              }}>
+                {searching ? t('subject.newChapter.searching') : busy ? t('common.creating') : t('subject.newChapter.continue')}
+              </button>
+            </>
+          )}
         </div>
       </form>
     </div>

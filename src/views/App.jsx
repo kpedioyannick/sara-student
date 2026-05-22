@@ -7,6 +7,7 @@ import {
   fetchThreads,
   fetchObjectives,
   fetchCourse,
+  fetchActivityContext,
   getToken,
   getCurrentUser,
   logout,
@@ -66,6 +67,22 @@ function classFromWorkspaceSlug(workspaceSlug) {
   return workspaceSlug.split('-')[0];
 }
 
+// Reconstruit un "mode" Bloom (id+couleur+emoji+libellés) attendu par
+// ActivitySheet, à partir du seul id de niveau — utilisé par le lien profond
+// /a/<id> qui n'a que le bloomType de l'activité.
+const BLOOM_COLOR = { memoriser: 'rose', comprendre: 'amber', appliquer: 'sky', analyser: 'violet' };
+const BLOOM_EMOJI = { memoriser: '🧠', comprendre: '💡', appliquer: '✍️', analyser: '🔍' };
+function buildBloomMode(id, t) {
+  if (!id) return null;
+  return {
+    id,
+    color: BLOOM_COLOR[id] || 'sky',
+    emoji: BLOOM_EMOJI[id] || '✍️',
+    label: t(`bloom.${id}.label`),
+    sub: t(`bloom.${id}.sub`),
+  };
+}
+
 // Main app shell — fetch /catalog au boot, gère la navigation entre 3 écrans.
 //
 // Mode "public" (pas d'auth) → on saute AuthShell. Le screen initial est
@@ -106,6 +123,13 @@ function App({ onLogout }) {
   const [course, setCourse] = useState(null); // { objective, fiche, extras }
   const [activeBloom, setActiveBloom] = useState(null);
   const [activeContent, setActiveContent] = useState(null);
+  // Lien profond /a/<id> : exercice ciblé à ouvrir dans l'ActivitySheet, et
+  // intention d'ouverture en attente le temps que la fiche s'amorce.
+  const [targetActivityId, setTargetActivityId] = useState(null);
+  const pendingActivityRef = useRef(null);
+  // Id de l'activité actuellement affichée dans un sheet (exercice courant de
+  // l'ActivitySheet) → reflété dans l'URL en ?exercice=<id> (lien vivant, option A).
+  const [currentExoId, setCurrentExoId] = useState(null);
   const [planningOpen, setPlanningOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notifRefreshKey, setNotifRefreshKey] = useState(0);
@@ -151,6 +175,23 @@ function App({ onLogout }) {
       }
       setScreen('cycle-picker');
       setSheetOpen(false);
+      return;
+    }
+    // Cas /a/<activityId>[?exercice=<id>] : lien profond vers une activité.
+    // On résout son contexte (matière/chapitre/objectif) puis on redirige vers
+    // la route fiche /s/<ws>/<thread>/<obj> (réutilise tout le bootstrap /s).
+    // L'effet `openPendingActivity` ouvrira ensuite la bonne surface.
+    if (parts[0] === 'a' && parts[1]) {
+      const exoOverride = new URLSearchParams(location.search).get('exercice');
+      const activityId = Number(exoOverride || parts[1]);
+      if (!activityId) { setScreen('cycle-picker'); return; }
+      try {
+        const ctx = await fetchActivityContext(activityId);
+        if (!ctx?.workspaceSlug || !ctx?.threadKey || !ctx?.objSlug) return;
+        pendingActivityRef.current = ctx;
+        navIntentRef.current = 'replace';
+        navigate(`/s/${ctx.workspaceSlug}/${ctx.threadKey}/${ctx.objSlug}`, { replace: true });
+      } catch (_) { /* id invalide / non trouvé → on laisse l'écran courant */ }
       return;
     }
     // Cas /cycle/<classSlug>
@@ -227,6 +268,13 @@ function App({ onLogout }) {
                   setCourse(dc);
                 } catch (_) {}
               }
+              // Lien vivant : ?exercice=<id> dans l'URL → on rouvrira l'activité
+              // une fois la fiche prête (cas reload / lien partagé). On stocke le
+              // contexte ; l'effet openPendingActivity fera l'ouverture.
+              const exoParam = new URLSearchParams(location.search).get('exercice');
+              if (exoParam && !pendingActivityRef.current) {
+                try { pendingActivityRef.current = await fetchActivityContext(Number(exoParam)); } catch (_) {}
+              }
               setScreen('fiche');
               setSheetOpen(false);
               return;
@@ -271,14 +319,42 @@ function App({ onLogout }) {
     } else if (screen === 'subject' && currentClass) {
       target = `/cycle/${currentClass.classSlug}`;
     }
-    if (location.pathname !== target) {
+    // Option A — lien vivant : un sheet d'activité ouvert ajoute ?exercice=<id>
+    // au-dessus de l'URL fiche. La query NE change PAS location.pathname → ne
+    // re-déclenche pas syncFromUrl (pas de boucle). La barre d'adresse EST le lien.
+    const sheetActId = activeContent?.activityId || currentExoId;
+    if (screen === 'fiche' && (activeBloom || activeContent) && sheetActId && target.startsWith('/s/')) {
+      target += `?exercice=${sheetActId}`;
+    }
+    const current = location.pathname + location.search;
+    if (current !== target) {
       // 'replace' pour les retours/latéraux (pas de nouvelle entrée → le bouton
       // retour dépile vraiment) ; 'push' pour les vraies avancées.
       navigate(target, { replace: navIntentRef.current !== 'push' });
     }
     navIntentRef.current = 'push'; // reset systématique après chaque transition
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [screen, currentClass, currentSubject, currentThread, sheetOpen, objectiveIndex, threadObjectives, urlBootstrapped]);
+  }, [screen, currentClass, currentSubject, currentThread, sheetOpen, objectiveIndex, threadObjectives, urlBootstrapped, activeBloom, activeContent, currentExoId]);
+
+  // ─── Lien profond /a/<id> : ouvre la surface une fois la fiche amorcée ──────
+  // Le bootstrap /s a chargé l'objectif + le course ; quand le course de l'objectif
+  // ciblé est prêt, on ouvre l'ActivitySheet (exercice) ou la ContentSheet (contenu).
+  // moduleType "fiche" → rien à ouvrir (on est déjà sur la fiche).
+  useEffect(() => {
+    const ctx = pendingActivityRef.current;
+    if (!ctx || screen !== 'fiche') return;
+    const onTarget = course?.objective?.slug === ctx.objSlug
+      || threadObjectives[objectiveIndex]?.slug === ctx.objSlug;
+    if (!onTarget) return;
+    pendingActivityRef.current = null;
+    if (ctx.activityType === 'exercise') {
+      setTargetActivityId(ctx.activityId);
+      setActiveBloom(buildBloomMode(ctx.bloom, t));
+    } else if (ctx.moduleType !== 'fiche') {
+      setActiveContent({ moduleType: ctx.moduleType, activityId: ctx.activityId });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, course, objectiveIndex, threadObjectives]);
 
   // ─── Handlers ──────────────────────────────────────────────
   const selectClass = async (cls) => {
@@ -294,13 +370,34 @@ function App({ onLogout }) {
     }
   };
 
+  // Changement de matière depuis les onglets de SubjectView. On remonte le
+  // currentSubject ici (source de vérité) → l'effet state→URL réécrit
+  // /s/<slug>, et SubjectView re-synchronise son onglet actif dessus.
+  const selectSubject = (subj) => {
+    if (!subj || subj.slug === currentSubject?.slug) return;
+    setCurrentSubject(subj);
+    setCurrentThread(null);
+    setThreads([]);
+    setThreadObjectives([]);
+    setSheetOpen(false);
+    setScreen('subject');
+  };
+
   // Ouvre le right-sheet "objectifs" pour un thread donné.
   // `threadKey` peut être un slug ou un subchapterSlug — on matche les deux.
   const openChapterSheet = async (subjectSlug, threadKey) => {
     let subj = subjects.find((s) => s.slug === subjectSlug);
     let localThreads = threads;
-    if (subj && (!currentSubject || subj.slug !== currentSubject.slug)) {
-      setCurrentSubject(subj);
+    // (Re)charge les threads si on change de matière, OU si le thread cherché
+    // n'est pas dans la liste locale d'App. Ce 2ᵉ cas couvre le clic depuis la
+    // recherche : la matière est déjà la courante (pas de refetch sinon), mais
+    // App n'a pas forcément chargé ses threads (SubjectView gère les siens) →
+    // sans ça, le thread reste introuvable et le sheet ne s'ouvre jamais.
+    const threadAbsent = !!threadKey && !localThreads.some(
+      (th) => th.slug === threadKey || th.subchapterSlug === threadKey
+    );
+    if (subj && (!currentSubject || subj.slug !== currentSubject.slug || threadAbsent)) {
+      if (!currentSubject || subj.slug !== currentSubject.slug) setCurrentSubject(subj);
       try {
         const d = await fetchThreads(subj.slug);
         localThreads = d.threads || [];
@@ -344,6 +441,38 @@ function App({ onLogout }) {
     } catch (_) {
       setCourse(null);
     }
+  };
+
+  // Ouvre directement la FICHE d'un objectif depuis la recherche. L'API ne
+  // renvoie que le TITRE de l'objectif (pas son slug) → on charge les objectifs
+  // du chapitre et on résout par titre. Repli sur le right-sheet si introuvable.
+  const openObjectiveFromSearch = async (subjectSlug, threadKey, objectiveTitle) => {
+    const subj = subjects.find((s) => s.slug === subjectSlug);
+    if (!subj || !threadKey) return;
+    if (!currentSubject || subj.slug !== currentSubject.slug) setCurrentSubject(subj);
+    // Threads de la matière (recharge si absent localement).
+    let localThreads = threads;
+    if (!localThreads.some((th) => th.slug === threadKey || th.subchapterSlug === threadKey)) {
+      try { localThreads = (await fetchThreads(subj.slug)).threads || []; setThreads(localThreads); }
+      catch (_) { return; }
+    }
+    const t = localThreads.find((th) => th.slug === threadKey || th.subchapterSlug === threadKey);
+    if (!t) return;
+    setCurrentThread(t);
+    const key = t.subchapterSlug || t.slug;
+    // Objectifs du chapitre.
+    let objs = [];
+    try { objs = (await fetchObjectives(subj.slug, key)).objectives || []; setThreadObjectives(objs); }
+    catch (_) { setSheetOpen(true); return; }
+    const norm = (s) => String(s || '').trim().toLowerCase();
+    const idx = objs.findIndex((o) => norm(o.title) === norm(objectiveTitle));
+    if (idx < 0) { setSheetOpen(true); return; } // titre non résolu → repli sheet
+    setObjectiveIndex(idx);
+    setSheetOpen(false);
+    setScreen('fiche');
+    autoCreateChainForThread(subj, t);
+    try { const d = await fetchCourse(subj.slug, key, objs[idx].slug); setCourse(d); }
+    catch (_) { setCourse(null); }
   };
 
   const navigateObjective = async (newIdx) => {
@@ -414,6 +543,37 @@ function App({ onLogout }) {
     } catch (_) {}
   };
 
+  // Examen d'objectif : ensure l'activity exam (niveau objectif) puis ouvre
+  // ContentSheet (qui force /generate → questions LLM fraîches → H5P book).
+  const launchObjectiveExam = async () => {
+    const obj = threadObjectives[objectiveIndex];
+    if (!currentSubject || !currentThread || !obj) return;
+    try {
+      const tk = currentThread.subchapterSlug || currentThread.slug;
+      const { ensureCourseExtra } = await import('../lib/api');
+      const ensured = await ensureCourseExtra(currentSubject.slug, tk, obj.slug, 'exam');
+      if (!ensured?.activityId) return;
+      setActiveContent({ moduleType: 'exam', activityId: ensured.activityId });
+    } catch (e) {
+      console.error('[launchObjectiveExam] failed', e);
+    }
+  };
+
+  // Examen de chapitre : ensure l'activity chapter_exam (niveau thread) puis
+  // ouvre ContentSheet (force /generate → questions de tous les objectifs).
+  const launchChapterExam = async () => {
+    if (!currentSubject || !currentThread) return;
+    try {
+      const tk = currentThread.subchapterSlug || currentThread.slug;
+      const { ensureChapterExam } = await import('../lib/api');
+      const ensured = await ensureChapterExam(currentSubject.slug, tk);
+      if (!ensured?.activityId) return;
+      setActiveContent({ moduleType: 'chapter_exam', activityId: ensured.activityId });
+    } catch (e) {
+      console.error('[launchChapterExam] failed', e);
+    }
+  };
+
   const goBackToCycle = () => {
     setSheetOpen(false);
     setScreen('cycle-picker');
@@ -458,7 +618,10 @@ function App({ onLogout }) {
         <SubjectView
           currentClass={currentClass}
           subjects={subjects}
+          currentSubject={currentSubject}
+          onSelectSubject={selectSubject}
           onOpenChapter={openChapterSheet}
+          onOpenObjective={openObjectiveFromSearch}
           onOpenPlanning={() => setPlanningOpen(true)}
         />
       )}
@@ -475,7 +638,8 @@ function App({ onLogout }) {
           onBack={goBackToSubject}
           onPrev={() => navigateObjective(Math.max(0, objectiveIndex - 1))}
           onNext={() => navigateObjective(Math.min(threadObjectives.length - 1, objectiveIndex + 1))}
-          onLaunchActivity={(bloom) => setActiveBloom(bloom)}
+          onLaunchActivity={(bloom) => { setTargetActivityId(null); setActiveBloom(bloom); }}
+          onLaunchObjectiveExam={launchObjectiveExam}
           onLaunchContent={async (moduleType, activityId) => {
             // Si on connaît déjà l'activityId (extras present dans course), open direct
             if (activityId) {
@@ -493,7 +657,7 @@ function App({ onLogout }) {
               // Pour mindmap/video : si pas de content, déclenche /generate en background
               // (ContentSheet poll ensuite via fetchRender). Pour interactive_video, content
               // peut rester null — l'adapter le déduit. interactive_book idem.
-              if (!ensured.hasContent && !['interactive_video', 'interactive_book'].includes(moduleType)) {
+              if (!ensured.hasContent && !['interactive_video', 'interactive_book', 'interactive_video_course'].includes(moduleType)) {
                 triggerGenerate(ensured.activityId).catch(() => {});
               }
               setActiveContent({ moduleType, activityId: ensured.activityId });
@@ -523,13 +687,16 @@ function App({ onLogout }) {
           isOpen={sheetOpen}
           onClose={closeSheet}
           onOpenObjective={openObjective}
+          onLaunchChapterExam={launchChapterExam}
         />
       )}
 
       <ActivitySheet
         mode={activeBloom}
         isOpen={!!activeBloom}
-        onClose={() => { setActiveBloom(null); setCoachRefresh((k) => k + 1); }}
+        targetActivityId={targetActivityId}
+        onActivityChange={setCurrentExoId}
+        onClose={() => { setActiveBloom(null); setTargetActivityId(null); setCurrentExoId(null); setCoachRefresh((k) => k + 1); }}
         currentSubject={currentSubject}
         currentThread={currentThread}
         currentObjective={course?.objective || threadObjectives[objectiveIndex]}

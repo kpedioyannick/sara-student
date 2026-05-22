@@ -17,8 +17,15 @@ function getTypeMeta(t) {
     mindmap:           { emoji: '🧠', label: t('content.mindmap.label'),          accent: '#0E9F6E', bg: '#E6FAF1' },
     video:             { emoji: '🎬', label: t('content.video.label'),            accent: '#E07A36', bg: '#FFF1E7' },
     interactive_video: { emoji: '🎯', label: t('content.interactiveVideo.label'), accent: '#7A4FCB', bg: '#EFE9FB' },
+    video_course:             { emoji: '🎞️', label: t('content.videoCourse.label'),            accent: '#E08A36', bg: '#FFF1E7' },
+    interactive_video_course: { emoji: '✨', label: t('content.interactiveVideoCourse.label'), accent: '#8458D0', bg: '#EFE9FB' },
+    exam:                     { emoji: '📝', label: t('exam.objective.label'), accent: '#C2410C', bg: '#FBEFE7' },
+    chapter_exam:             { emoji: '📝', label: t('exam.chapter.label'),   accent: '#C2410C', bg: '#FBEFE7' },
   };
 }
+
+// Examens : génération LLM fraîche à chaque ouverture (cf. load()).
+const EXAM_TYPES = ['exam', 'chapter_exam'];
 
 const POLL_INTERVAL_MS = 5000;
 
@@ -45,6 +52,11 @@ function ContentSheet({ moduleType, activityId, currentObjective, currentSubject
     let cancel = false;
     async function load() {
       try {
+        // Examen : on régénère le contenu (LLM → H5P book) à CHAQUE ouverture
+        // (force=true) → questions fraîches, URL H5P réécrite dans content.
+        if (EXAM_TYPES.includes(moduleType)) {
+          await triggerGenerate(activityId, true);
+        }
         // 1ʳᵉ visite : si moduleType nécessite un /generate (mindmap, video) et pas encore de content
         // On tente direct /render. Si 409 → /generate puis re-render.
         let r;
@@ -87,7 +99,7 @@ function ContentSheet({ moduleType, activityId, currentObjective, currentSubject
   // statements xAPI 'answered' par interaction interne + un 'completed' global :
   // on ne garde que le 'completed' (score agrégé de la vidéo). Réussi = ≥ 80 %.
   useEffect(() => {
-    if (!isOpen || moduleType !== 'interactive_video' || !activityId) return;
+    if (!isOpen || !['interactive_video', 'interactive_video_course', 'exam', 'chapter_exam'].includes(moduleType) || !activityId) return;
     function onMessage(e) {
       if (e.origin !== 'https://h5p.sara.education') return;
       let d = e.data;
@@ -115,7 +127,7 @@ function ContentSheet({ moduleType, activityId, currentObjective, currentSubject
         objectiveTitle: currentObjective?.title || '',
         statement: currentObjective?.title || '',
         subchapter: currentThread?.name || '',
-        questionType: 'interactive_video',
+        questionType: moduleType,
         correct,
         total,
         isCorrect,
@@ -259,7 +271,7 @@ function ContentBody({ moduleType, rendered }) {
   if (moduleType === 'mindmap') {
     return <MindmapBody markdown={rendered.markdown} description={rendered.description} />;
   }
-  if (moduleType === 'video') {
+  if (moduleType === 'video' || moduleType === 'video_course') {
     if (rendered.status === 'pending') {
       return (
         <div style={{ textAlign: 'center', padding: '48px 32px' }}>
@@ -289,7 +301,7 @@ function ContentBody({ moduleType, rendered }) {
     }
     return null;
   }
-  if (moduleType === 'interactive_video') {
+  if (['interactive_video', 'interactive_video_course', 'exam', 'chapter_exam'].includes(moduleType)) {
     if (!rendered.iframeUrl) return <p>{t('contentsheet.noIframe')}</p>;
     return (
       <iframe

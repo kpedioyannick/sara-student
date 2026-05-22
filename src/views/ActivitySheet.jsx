@@ -21,7 +21,7 @@ const BLOOM_STYLES = {
   violet: { bg: '#E1D5FB', bgDeep: '#CFBEF6', accent: '#7A4FCB', ink: '#2A1A5C', verb: 'Analyse',   sheetBg: '#F7F3FE' },
 };
 
-function ActivitySheet({ mode, isOpen, onClose, currentSubject, currentThread, currentObjective }) {
+function ActivitySheet({ mode, isOpen, onClose, currentSubject, currentThread, currentObjective, targetActivityId, onActivityChange }) {
   const { t } = useTranslation();
   const [exercises, setExercises] = useState([]);
   const [currentIdx, setCurrentIdx] = useState(0);
@@ -42,6 +42,13 @@ function ActivitySheet({ mode, isOpen, onClose, currentSubject, currentThread, c
     correctRunRef.current = 0;
   }, [isOpen, mode?.id]);
 
+  // Remonte l'exercice courant à App → reflété dans l'URL (?exercice=<id>, option A).
+  useEffect(() => {
+    if (!isOpen) return;
+    onActivityChange?.(exercises[currentIdx]?.id ?? null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, exercises, currentIdx]);
+
   // Auto-dismiss du toast de feedback coach.
   useEffect(() => {
     if (!feedbackMsg) return;
@@ -55,10 +62,18 @@ function ActivitySheet({ mode, isOpen, onClose, currentSubject, currentThread, c
     // currentThread.slug a un hash suffix → toujours préférer subchapterSlug si dispo
     const threadKey = currentThread.subchapterSlug || currentThread.slug;
     fetchExercises(currentSubject.slug, threadKey, currentObjective.slug, mode.id)
-      .then((d) => setExercises(d.exercises || []))
+      .then((d) => {
+        const list = d.exercises || [];
+        setExercises(list);
+        // Lien profond : démarre sur l'exercice ciblé s'il est dans la liste.
+        if (targetActivityId) {
+          const i = list.findIndex((e) => e.id === targetActivityId);
+          if (i >= 0) setCurrentIdx(i);
+        }
+      })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
-  }, [isOpen, mode, currentSubject, currentThread, currentObjective]);
+  }, [isOpen, mode, currentSubject, currentThread, currentObjective, targetActivityId]);
 
   useEffect(() => {
     if (!exercises.length || currentIdx < 0 || currentIdx >= exercises.length) return;
@@ -99,15 +114,24 @@ function ActivitySheet({ mode, isOpen, onClose, currentSubject, currentThread, c
     if (!isOpen) return;
     function onMessage(e) {
       const allowed =
-        e.origin === window.location.origin ||           // text2quiz (servi sous /student/)
-        e.origin === 'https://h5p.sara.education';        // H5P
+        e.origin === window.location.origin ||            // text2quiz (servi sous /student/)
+        e.origin === 'https://h5p.sara.education' ||       // H5P
+        e.origin === 'https://geogebra.sara.education';    // GeoGebra (embed.html)
       if (!allowed) return;
       let d = e.data;
       if (typeof d === 'string') { try { d = JSON.parse(d); } catch { return; } }
-      if (!d || (d.type !== 'quiz-result' && d.type !== 'xAPI')) return;
+      if (!d) return;
 
-      const correct = Number(d.correct ?? d.raw ?? 0) || 0;
-      const total = Number(d.total ?? d.max ?? 0) || 0;
+      // GeoGebra émet { source:'sara-geogebra', type:'result', ok } UNIQUEMENT à
+      // la réussite (les échecs sont type:'attempt'). On le normalise vers le
+      // format quiz-result (1/1) traité ci-dessous, comme text2quiz / H5P.
+      const isGeoGebraResult = d.source === 'sara-geogebra' && d.type === 'result';
+      if (d.type !== 'quiz-result' && d.type !== 'xAPI' && !isGeoGebraResult) return;
+
+      const correct = isGeoGebraResult
+        ? (d.ok ? 1 : 0)
+        : (Number(d.correct ?? d.raw ?? 0) || 0);
+      const total = isGeoGebraResult ? 1 : (Number(d.total ?? d.max ?? 0) || 0);
       const isCorrect = total > 0
         ? (correct / total) >= 0.8
         : (typeof d.success === 'boolean' ? d.success : null);

@@ -159,6 +159,13 @@ const dict = {
     'subject.newChapter.errTitleShort': 'Donne un titre un peu plus explicite.',
     'subject.newChapter.errCreate': 'Création impossible',
     'subject.newChapter.create': 'Créer le chapitre',
+    'subject.newChapter.continue': 'Continuer',
+    'subject.newChapter.searching': 'Recherche…',
+    'subject.newChapter.foundTitle': 'Ça existe peut-être déjà',
+    'subject.newChapter.foundSubtitle': 'On a trouvé des chapitres proches dans {subject}. Clique pour y aller, ou crée quand même.',
+    'subject.newChapter.objectivesLabel': 'Objectifs concernés',
+    'subject.newChapter.createAnyway': 'Créer quand même « {title} »',
+    'subject.newChapter.back': 'Modifier le titre',
     'subject.thisSubjectFallback': 'cette matière',
 
     // ─── ChapterSheet ───
@@ -214,10 +221,20 @@ const dict = {
     'content.video.sub': 'Cours animé voix-off',
     'content.interactiveVideo.label': 'Vidéo interactive',
     'content.interactiveVideo.sub': 'Quiz pendant la vidéo',
+    'content.videoCourse.label': 'Vidéo de la fiche',
+    'content.videoCourse.sub': 'Générée depuis la fiche',
+    'content.interactiveVideoCourse.label': 'Vidéo fiche interactive',
+    'content.interactiveVideoCourse.sub': 'Rappels + récap depuis la fiche',
     'content.interactiveBook.label': 'Examen interactif',
     'content.interactiveBook.sub': 'Évaluation chapitre',
     'content.comingSoon': 'Bientôt',
     'content.dependsHint': "Génère d'abord la Vidéo cours (≈2 min)",
+
+    // ─── Examen (H5P InteractiveBook, généré à la volée) ───
+    'exam.badge': 'Examen',
+    'exam.objective.label': 'Examen',
+    'exam.objective.sub': 'Évalue cet objectif',
+    'exam.chapter.label': 'Examen du chapitre',
 
     // ─── ActivitySheet ───
     'activity.loading': 'Chargement des exercices…',
@@ -534,6 +551,13 @@ const dict = {
     'subject.newChapter.errTitleShort': 'Give a slightly clearer title.',
     'subject.newChapter.errCreate': 'Creation failed',
     'subject.newChapter.create': 'Create chapter',
+    'subject.newChapter.continue': 'Continue',
+    'subject.newChapter.searching': 'Searching…',
+    'subject.newChapter.foundTitle': 'This may already exist',
+    'subject.newChapter.foundSubtitle': 'We found similar chapters in {subject}. Tap to go there, or create anyway.',
+    'subject.newChapter.objectivesLabel': 'Matching objectives',
+    'subject.newChapter.createAnyway': 'Create “{title}” anyway',
+    'subject.newChapter.back': 'Edit title',
     'subject.thisSubjectFallback': 'this subject',
 
     // ─── ChapterSheet ───
@@ -589,10 +613,20 @@ const dict = {
     'content.video.sub': 'Animated narrated course',
     'content.interactiveVideo.label': 'Interactive video',
     'content.interactiveVideo.sub': 'Quizzes during the video',
+    'content.videoCourse.label': 'Sheet video',
+    'content.videoCourse.sub': 'Generated from the sheet',
+    'content.interactiveVideoCourse.label': 'Interactive sheet video',
+    'content.interactiveVideoCourse.sub': 'Recall + recap from the sheet',
     'content.interactiveBook.label': 'Interactive exam',
     'content.interactiveBook.sub': 'Chapter assessment',
     'content.comingSoon': 'Soon',
     'content.dependsHint': 'Generate the Course video first (≈2 min)',
+
+    // ─── Exam (H5P InteractiveBook, generated on the fly) ───
+    'exam.badge': 'Exam',
+    'exam.objective.label': 'Exam',
+    'exam.objective.sub': 'Assess this objective',
+    'exam.chapter.label': 'Chapter exam',
 
     // ─── ActivitySheet ───
     'activity.loading': 'Loading exercises…',
