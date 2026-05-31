@@ -9,17 +9,21 @@ import { buildCoachContext, deriveObjStatus, isValidated } from '../lib/coach/co
 import { pickCoachMessage } from '../lib/coach/engine';
 import { wasMilestoneSeen, markMilestoneSeen } from '../lib/coachState';
 import CoachBubble from './CoachBubble';
+import { STEP_GROUPS, STEP_I18N } from '../lib/steps';
 
-// BLOOM est statique côté Sara (les 4 boutons immuables).
-// Utilise la fonction `getBloomList(t)` pour récupérer les labels/sub localisés
-// (lang switch live → re-build au render des composants consommateurs).
-function getBloomList(t) {
-  return [
-    { id: 'memoriser',  label: t('bloom.memoriser.label'),  emoji: '🧠', sub: t('bloom.memoriser.sub'),  color: 'rose'   },
-    { id: 'comprendre', label: t('bloom.comprendre.label'), emoji: '💡', sub: t('bloom.comprendre.sub'), color: 'amber'  },
-    { id: 'appliquer',  label: t('bloom.appliquer.label'),  emoji: '✍️', sub: t('bloom.appliquer.sub'),  color: 'sky'    },
-    { id: 'analyser',   label: t('bloom.analyser.label'),   emoji: '🔍', sub: t('bloom.analyser.sub'),   color: 'violet' },
-  ];
+// STEPS : 3 boutons étapes pédagogiques (regroupent les 4 Bloom backend).
+// Aggrégation : un clic « Je comprends » ouvre les exos Mémo + Comp dans la
+// même ActivitySheet (via `mode.blooms = [...]`, cf. lib/steps.js).
+function getStepList(t) {
+  return STEP_GROUPS.map((g) => ({
+    id: g.id,
+    blooms: g.blooms,
+    color: g.color,
+    emoji: g.emoji,
+    label: t(STEP_I18N[g.id].label),
+    sub: t(STEP_I18N[g.id].sub),
+    verbAction: t(STEP_I18N[g.id].verbAction),
+  }));
 }
 
 // Screen 4 — Fiche de révision: markdown content + Bloom activity buttons.
@@ -31,32 +35,24 @@ function getBloomList(t) {
 // Même format que BloomButton (emoji 28 + label display + sub) — hauteur identique.
 function getContentButtons(t) {
   return [
+    { key: 'example',            label: t('content.example.label'),     emoji: '📚',
+      sub: t('content.example.sub'),
+      bg: '#FFF4D1', bgHover: '#FFE8A8', fg: '#5C4500', accent: '#D49B00' },
     { key: 'mindmap',            label: t('content.mindmap.label'),     emoji: '🧠',
       sub: t('content.mindmap.sub'),
       bg: '#D6F5E5', bgHover: '#BFEED7', fg: '#0F4D32', accent: '#0E9F6E' },
-    { key: 'video',              label: t('content.video.label'),       emoji: '🎬',
-      sub: t('content.video.sub'),
-      bg: '#FFE2C7', bgHover: '#FFD3A8', fg: '#5B2E07', accent: '#E07A36' },
-    { key: 'interactive_video',  label: t('content.interactiveVideo.label'), emoji: '🎯',
-      sub: t('content.interactiveVideo.sub'),
-      bg: '#E6DCFA', bgHover: '#D5C5F3', fg: '#2A1A5C', accent: '#7A4FCB',
-      requires: 'video', requiresHint: t('content.dependsHint') },
-    { key: 'video_course',       label: t('content.videoCourse.label'), emoji: '🎞️',
+    { key: 'video_course',       label: t('content.videoCourse.label'), emoji: '🎬',
       sub: t('content.videoCourse.sub'),
-      bg: '#FFE8D1', bgHover: '#FFD9B3', fg: '#5B2E07', accent: '#E08A36' },
-    { key: 'interactive_video_course', label: t('content.interactiveVideoCourse.label'), emoji: '✨',
-      sub: t('content.interactiveVideoCourse.sub'),
-      bg: '#EAE0FB', bgHover: '#DAC9F5', fg: '#2A1A5C', accent: '#8458D0',
-      requires: 'video_course', requiresHint: t('content.dependsHint') },
+      bg: '#FFE2C7', bgHover: '#FFD3A8', fg: '#5B2E07', accent: '#E07A36' },
   ];
 }
 
-function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubject, currentThread, chapterTitle, course, onBack, onPrev, onNext, onLaunchActivity, onLaunchContent, onLaunchObjectiveExam, onRefetchCourse, refreshSignal, guest = false, onRequireAuth }) {
+function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubject, currentThread, chapterTitle, course, onBack, onPrev, onNext, onLaunchActivity, onLaunchContent, onRefetchCourse, refreshSignal, guest = false, onRequireAuth }) {
   const { t } = useTranslation();
   // Mode invité : tout bouton « connecté » déclenche la modal d'auth au lieu de
   // son action. gate(fn) renvoie le handler à brancher selon le mode.
   const gate = (fn) => (guest ? () => onRequireAuth?.() : fn);
-  const BLOOM = getBloomList(t);
+  const STEPS = getStepList(t);
   const CONTENT_BUTTONS = getContentButtons(t);
   const objective = course?.objective || objectives[objectiveIndex] || null;
   const ficheContent = course?.fiche?.content || '';
@@ -126,8 +122,10 @@ function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubje
   function handleCoachAction(action) {
     if (action === 'next-objective') { onNext?.(); return; }
     if (action && action.startsWith('launch-bloom:')) {
-      const id = action.split(':')[1];
-      const mode = BLOOM.find((b) => b.id === id);
+      // `launch-bloom:<stepId>` — l'ID est désormais directement un step
+      // (je-comprends / je-mentraine / je-reussis) — plus de mapping nécessaire.
+      const stepId = action.split(':')[1];
+      const mode = STEPS.find((s) => s.id === stepId);
       if (mode) onLaunchActivity?.(mode);
       return;
     }
@@ -234,87 +232,102 @@ function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubje
   return (
     <div style={{ padding: '24px clamp(12px, 3vw, 50px) 80px' }}>
 
-      {/* Breadcrumb */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--ink-500)', marginBottom: 16 }}>
-        <button onClick={gate(onBack)} style={{
-          background: 'none', border: 'none', cursor: 'pointer',
-          color: 'var(--ink-500)', fontSize: 13, padding: 0,
-          display: 'inline-flex', alignItems: 'center', gap: 4, fontFamily: 'var(--font-ui)',
-        }}>
-          <LIcon name="chevron-left" size={14} /> {t('fiche.breadcrumb.pythagore')}
-        </button>
-      </div>
-
-      {/* Objective nav bar — RWD : padding fluid, gap explicite, centre ellipsis */}
+      {/* BLOC 1 — Top bar compacte : retour + nav objectifs + bouton favori.
+          P15 : 4 éléments fusionnés en 1 ligne unique. */}
       <div style={{
-        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        gap: 'clamp(6px, 1.5vw, 12px)',
-        background: 'var(--surface)', border: '1px solid var(--line)',
-        borderRadius: 'var(--r-md)',
-        padding: 'clamp(8px, 1.5vw, 12px) clamp(10px, 2vw, 16px)',
-        boxShadow: 'var(--shadow-sm)', marginBottom: 24,
-        overflow: 'hidden',
+        display: 'flex', alignItems: 'center',
+        gap: 'clamp(6px, 1.5vw, 10px)',
+        marginBottom: 14,
+        flexWrap: 'wrap',
       }}>
-        <button
-          onClick={gate(onPrev)}
-          disabled={objectiveIndex === 0}
-          aria-label={t('fiche.objectivePrev')}
-          title={t('fiche.objectivePrev')}
-          style={{
-            display: 'inline-flex', alignItems: 'center', gap: 6,
-            padding: '7px 10px', borderRadius: 'var(--r-md)',
-            background: 'var(--surface)', color: 'var(--ink-900)',
-            border: '1px solid var(--line-strong)',
-            cursor: objectiveIndex === 0 ? 'not-allowed' : 'pointer',
-            opacity: objectiveIndex === 0 ? 0.5 : 1,
-            fontFamily: 'var(--font-ui)', fontWeight: 600, fontSize: 13,
-            flexShrink: 0,
-          }}
-        >
-          <LIcon name="arrow-left" size={14} />
-          <span className="sara-navlabel">{t('fiche.prev')}</span>
-        </button>
-        <div style={{
-          textAlign: 'center', flex: 1, minWidth: 0,
+        <button onClick={gate(onBack)} title={chapterTitle || t('common.back')} style={{
+          background: 'var(--surface)', border: '1px solid var(--line-strong)',
+          color: 'var(--ink-900)', cursor: 'pointer',
+          padding: '7px 12px', borderRadius: 999,
+          display: 'inline-flex', alignItems: 'center', gap: 6,
+          fontFamily: 'var(--font-ui)', fontSize: 13, fontWeight: 600,
+          boxShadow: 'var(--shadow-sm)', flexShrink: 0,
+          maxWidth: '40vw', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         }}>
-          <div style={{
-            fontFamily: 'var(--font-display)', fontSize: 'clamp(14px, 2.5vw, 17px)', fontWeight: 500,
-            color: 'var(--ink-900)', letterSpacing: '-0.01em',
-            whiteSpace: 'nowrap',
-          }}>
-            {t('fiche.objective', { n: objectiveIndex + 1, total })}
-          </div>
-          <div style={{
-            fontSize: 11, color: 'var(--ink-500)', fontWeight: 600,
-            letterSpacing: '0.04em', textTransform: 'uppercase', marginTop: 2,
-            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-          }}>
-            {chapterTitle || ''}
-          </div>
-        </div>
-        <button
-          onClick={gate(onNext)}
-          disabled={objectiveIndex >= total - 1}
-          aria-label={t('fiche.objectiveNext')}
-          title={t('fiche.objectiveNext')}
-          style={{
-            display: 'inline-flex', alignItems: 'center', gap: 6,
-            padding: '7px 10px', borderRadius: 'var(--r-md)',
-            background: 'var(--surface)', color: 'var(--ink-900)',
-            border: '1px solid var(--line-strong)',
-            cursor: objectiveIndex >= total - 1 ? 'not-allowed' : 'pointer',
-            opacity: objectiveIndex >= total - 1 ? 0.5 : 1,
-            fontFamily: 'var(--font-ui)', fontWeight: 600, fontSize: 13,
-            flexShrink: 0,
-          }}
-        >
-          <span className="sara-navlabel">{t('fiche.next')}</span>
-          <LIcon name="arrow-right" size={14} />
+          <LIcon name="chevron-left" size={14} />
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {chapterTitle || t('common.back')}
+          </span>
         </button>
+
+        <div style={{
+          display: 'inline-flex', alignItems: 'center', gap: 4,
+          background: 'var(--surface)', border: '1px solid var(--line-strong)',
+          borderRadius: 999, padding: 3,
+          boxShadow: 'var(--shadow-sm)', flexShrink: 0,
+        }}>
+          <button
+            onClick={gate(onPrev)}
+            disabled={objectiveIndex === 0}
+            aria-label={t('fiche.objectivePrev')}
+            title={t('fiche.objectivePrev')}
+            style={{
+              width: 28, height: 28, borderRadius: 999,
+              background: 'transparent', border: 'none', color: 'var(--ink-900)',
+              cursor: objectiveIndex === 0 ? 'not-allowed' : 'pointer',
+              opacity: objectiveIndex === 0 ? 0.4 : 1,
+              display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 0,
+            }}
+          >
+            <LIcon name="chevron-left" size={16} />
+          </button>
+          <span style={{
+            fontFamily: 'var(--font-mono)', fontSize: 12, fontWeight: 600,
+            color: 'var(--ink-700)', padding: '0 6px', whiteSpace: 'nowrap',
+          }}>{objectiveIndex + 1} / {total}</span>
+          <button
+            onClick={gate(onNext)}
+            disabled={objectiveIndex >= total - 1}
+            aria-label={t('fiche.objectiveNext')}
+            title={t('fiche.objectiveNext')}
+            style={{
+              width: 28, height: 28, borderRadius: 999,
+              background: 'transparent', border: 'none', color: 'var(--ink-900)',
+              cursor: objectiveIndex >= total - 1 ? 'not-allowed' : 'pointer',
+              opacity: objectiveIndex >= total - 1 ? 0.4 : 1,
+              display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 0,
+            }}
+          >
+            <LIcon name="chevron-right" size={16} />
+          </button>
+        </div>
+
+        <div style={{ flex: 1 }} />
+
+        {workspaceSlug && threadKey && hasFiche && (
+          <button
+            onClick={gate(handleToggleFavorite)}
+            disabled={favoriteBusy}
+            aria-label={isFavorited ? t('fiche.favorite.alreadyPlanned') : t('fiche.favorite.add')}
+            title={isFavorited ? t('fiche.favorite.alreadyPlanned') : t('fiche.favorite.add')}
+            style={{
+              width: 38, height: 38, borderRadius: 999,
+              border: `1px solid ${isFavorited ? 'var(--primary-600)' : 'var(--line-strong)'}`,
+              background: isFavorited ? 'var(--primary-50, #F2EDFE)' : 'var(--surface)',
+              display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+              cursor: favoriteBusy ? 'wait' : 'pointer', flexShrink: 0,
+              boxShadow: 'var(--shadow-sm)',
+              transition: 'background 160ms var(--ease-out), border-color 160ms var(--ease-out)',
+            }}
+          >
+            <LIcon
+              name="heart"
+              size={18}
+              color={isFavorited ? 'var(--primary-600)' : 'var(--ink-500)'}
+              fill={isFavorited ? 'var(--primary-600)' : 'none'}
+              strokeWidth={2}
+            />
+          </button>
+        )}
       </div>
 
-      {/* Progress dots */}
-      <div style={{ display: 'flex', gap: 4, justifyContent: 'center', marginBottom: 32 }}>
+      {/* Progress dots — sous la top-bar, visuellement liés au bloc 1 */}
+      <div style={{ display: 'flex', gap: 4, justifyContent: 'center', marginBottom: 22 }}>
         {objectives.map((o, i) => (
           <span key={o.id || i} style={{
             width: 18, height: 4, borderRadius: 999,
@@ -335,51 +348,29 @@ function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubje
 
       {hasFiche ? (
         <>
-          {/* Fiche header */}
-          <div style={{ marginBottom: 28, display: 'flex', alignItems: 'flex-start', gap: 16 }}>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <Eyebrow>{t('fiche.label')} · {currentClass?.label || t('fiche.classFallback')}</Eyebrow>
-              <h1 style={{
-                fontFamily: 'var(--font-display)',
-                fontSize: 28, fontWeight: 500, letterSpacing: '-0.02em',
-                margin: '10px 0 0', color: 'var(--ink-900)', lineHeight: 1.1,
-              }}>{objective.title}</h1>
-            </div>
-            {workspaceSlug && threadKey && (
-              <button
-                onClick={gate(handleToggleFavorite)}
-                disabled={favoriteBusy}
-                aria-label={isFavorited ? t('fiche.favorite.alreadyPlanned') : t('fiche.favorite.add')}
-                title={isFavorited ? t('fiche.favorite.alreadyPlanned') : t('fiche.favorite.add')}
-                style={{
-                  width: 44, height: 44, borderRadius: 999,
-                  border: `1px solid ${isFavorited ? 'var(--primary-600)' : 'var(--line-strong)'}`,
-                  background: isFavorited ? 'var(--primary-50, #F2EDFE)' : 'var(--surface)',
-                  display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-                  cursor: favoriteBusy ? 'wait' : 'pointer',
-                  flexShrink: 0,
-                  transition: 'background 160ms var(--ease-out), border-color 160ms var(--ease-out)',
-                  marginTop: 4,
-                }}
-              >
-                <LIcon
-                  name="heart"
-                  size={20}
-                  color={isFavorited ? 'var(--primary-600)' : 'var(--ink-500)'}
-                  fill={isFavorited ? 'var(--primary-600)' : 'none'}
-                  strokeWidth={2}
-                />
-              </button>
-            )}
+          {/* BLOC 2 — Titre seul (eyebrow + favori sont remontés dans le bloc 1). */}
+          <div style={{ marginBottom: 22 }}>
+            <Eyebrow>{t('fiche.label')} · {currentClass?.label || t('fiche.classFallback')}</Eyebrow>
+            <h1 style={{
+              fontFamily: 'var(--font-display)',
+              fontSize: 20, fontWeight: 500, letterSpacing: '-0.02em',
+              margin: '8px 0 0', color: 'var(--ink-900)', lineHeight: 1.25,
+            }}>{objective.title}</h1>
           </div>
 
-          {/* Markdown content (rendu depuis course.fiche.content) */}
+          {/* Markdown content (rendu depuis course.fiche.content).
+              Scroll interne : la fiche ne pousse plus les boutons Explore /
+              Bloom hors du viewport — l'élève scrolle dans la fiche tandis
+              que header + boutons restent visibles. */}
           <div style={{
             background: 'var(--surface)',
             border: '1px solid var(--line)',
             borderRadius: 'var(--r-lg)',
-            padding: '36px 44px',
+            padding: '28px 36px',
             boxShadow: 'var(--shadow-sm)',
+            maxHeight: 'min(58vh, 640px)',
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
           }}>
             <FicheContent content={ficheContent} />
           </div>
@@ -387,11 +378,11 @@ function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubje
           {/* Contenus enrichis : 4 boutons toujours visibles. Si l'activity
               n'existe pas (course.extras[key] absent), onLaunchContent fait
               lazy-create via backend /course/extra/ensure. */}
-          <div style={{ marginTop: 36 }}>
+          <div style={{ marginTop: 12 }}>
             <Eyebrow color="var(--ink-500)">{t('fiche.exploreCourse')}</Eyebrow>
             <div style={{
-              display: 'flex', gap: 12, marginTop: 12,
-              overflowX: 'auto', paddingBottom: 8,
+              display: 'flex', gap: 10, marginTop: 8,
+              overflowX: 'auto', paddingBottom: 6,
               scrollSnapType: 'x mandatory', WebkitOverflowScrolling: 'touch',
             }}>
               {CONTENT_BUTTONS.map((b) => {
@@ -416,12 +407,9 @@ function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubje
               overflowX: 'auto', paddingBottom: 8,
               scrollSnapType: 'x mandatory', WebkitOverflowScrolling: 'touch',
             }}>
-              {BLOOM.map((b) => (
-                <BloomButton key={b.id} mode={b} onClick={gate(() => onLaunchActivity(b))} />
+              {STEPS.map((s) => (
+                <BloomButton key={s.id} mode={s} onClick={gate(() => onLaunchActivity(s))} />
               ))}
-              {/* Examen de l'objectif : distinct des niveaux Bloom (badge "Examen").
-                  Génère à la volée un H5P InteractiveBook via onLaunchObjectiveExam. */}
-              <ExamButton onClick={gate(() => onLaunchObjectiveExam?.())} />
             </div>
           </div>
         </>
@@ -640,58 +628,9 @@ function FichePending() {
   );
 }
 
-// ----- Exam button -----------------------------------------------------
-// Examen de l'objectif : visuellement distinct des 4 boutons Bloom (ce n'est
-// PAS un niveau de Bloom mais une évaluation). Teinte graphite + badge "Examen".
-function ExamButton({ onClick }) {
-  const { t } = useTranslation();
-  const [hover, setHover] = React.useState(false);
-  return (
-    <button
-      onClick={onClick}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      style={{
-        background: hover ? '#2A2620' : '#34302A',
-        color: '#FBF7EF',
-        border: '1px solid #4A453D',
-        borderRadius: 'var(--r-lg)',
-        padding: '18px 16px',
-        cursor: 'pointer',
-        textAlign: 'left',
-        position: 'relative',
-        display: 'flex', flexDirection: 'column', gap: 4,
-        boxShadow: hover ? 'var(--shadow-md)' : 'var(--shadow-sm)',
-        transform: hover ? 'translateY(-2px)' : 'none',
-        transition: 'all 180ms var(--ease-out)',
-        fontFamily: 'var(--font-ui)',
-        minWidth: 200, flex: '0 0 auto',
-      }}
-    >
-      <span style={{ fontSize: 28, lineHeight: 1, marginBottom: 4 }}>📝</span>
-      <span style={{
-        fontFamily: 'var(--font-display)',
-        fontSize: 18, fontWeight: 500, letterSpacing: '-0.01em',
-        lineHeight: 1, color: '#FBF7EF',
-      }}>
-        {t('exam.objective.label')}
-      </span>
-      <span style={{ fontSize: 12.5, lineHeight: 1.35, opacity: 0.8 }}>
-        {t('exam.objective.sub')}
-      </span>
-      <span style={{
-        position: 'absolute', top: 10, right: 10,
-        fontSize: 9, fontWeight: 700, letterSpacing: '0.05em',
-        padding: '2px 6px', borderRadius: 4,
-        background: 'var(--gold-500)', color: '#34302A', textTransform: 'uppercase',
-      }}>{t('exam.badge')}</span>
-    </button>
-  );
-}
-
-// ----- Content button (carte mentale, vidéo, vidéo interactive, examen) -----
-// MÊME taille/forme que BloomButton : emoji 28 + label display 22 + sub 12.5.
-// Hauteur ~120-140px. Affiché en flex-row scrollable horizontal.
+// ----- Content button (carte mentale, vidéo, vidéo interactive) -----
+// Variante compacte : emoji 22 + label display 14 + sub 11.5. Plus proche de la
+// fiche que les BloomButton. Affiché en flex-row scrollable horizontal.
 function ContentButton({ button, onClick, requirementMissing = false }) {
   const { t } = useTranslation();
   const [hover, setHover] = React.useState(false);
@@ -713,30 +652,27 @@ function ContentButton({ button, onClick, requirementMissing = false }) {
         background: hover ? button.bgHover : button.bg,
         color: button.fg,
         border: 'none',
-        borderRadius: 'var(--r-lg)',
-        padding: '18px 16px',
+        borderRadius: 'var(--r-md)',
+        padding: '8px 12px',
         cursor: disabled ? 'not-allowed' : 'pointer',
         opacity: disabled ? 0.65 : 1,
         textAlign: 'left',
         position: 'relative',
-        display: 'flex', flexDirection: 'column', gap: 4,
+        display: 'inline-flex', alignItems: 'center', gap: 8,
         boxShadow: hover ? 'var(--shadow-md)' : 'var(--shadow-sm)',
         transform: hover ? 'translateY(-2px)' : 'none',
         transition: 'all 180ms var(--ease-out)',
         fontFamily: 'var(--font-ui)',
-        minWidth: 200, flex: '0 0 auto',  // flex item dans scroll horizontal
+        flex: '0 0 auto',
       }}
     >
-      <span style={{ fontSize: 28, lineHeight: 1, marginBottom: 4 }}>{button.emoji}</span>
+      <span style={{ fontSize: 18, lineHeight: 1 }}>{button.emoji}</span>
       <span style={{
         fontFamily: 'var(--font-display)',
-        fontSize: 18, fontWeight: 500, letterSpacing: '-0.01em',
-        lineHeight: 1, color: button.fg,
+        fontSize: 13.5, fontWeight: 500, letterSpacing: '-0.01em',
+        lineHeight: 1.1, color: button.fg,
       }}>
         {button.label}
-      </span>
-      <span style={{ fontSize: 12.5, lineHeight: 1.35, opacity: 0.78, color: button.fg }}>
-        {button.sub}
       </span>
       {comingSoon && (
         <span style={{

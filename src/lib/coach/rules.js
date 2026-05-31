@@ -84,7 +84,7 @@ export const RULES = [
     build: () => ({
       tone: 'reassure', icon: 'heart',
       textKey: 'coach.fiche.struggling', surface: 'inline',
-      cta: { labelKey: 'coach.cta.memorize', action: 'launch-bloom:memoriser' },
+      cta: { labelKey: 'coach.cta.memorize', action: 'launch-bloom:je-comprends' },
     }),
   },
   {
@@ -104,7 +104,7 @@ export const RULES = [
     build: () => ({
       tone: 'nudge', icon: 'sparkles',
       textKey: 'coach.fiche.todo', surface: 'inline',
-      cta: { labelKey: 'coach.cta.memorize', action: 'launch-bloom:memoriser' },
+      cta: { labelKey: 'coach.cta.memorize', action: 'launch-bloom:je-comprends' },
     }),
   },
   {
@@ -113,7 +113,7 @@ export const RULES = [
     build: () => ({
       tone: 'encourage', icon: 'sparkles',
       textKey: 'coach.fiche.inProgress', surface: 'inline',
-      cta: { labelKey: 'coach.cta.continue', action: 'launch-bloom:memoriser' },
+      cta: { labelKey: 'coach.cta.continue', action: 'launch-bloom:je-comprends' },
     }),
   },
 

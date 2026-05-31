@@ -131,15 +131,23 @@ export async function searchChapters(searchTerm) {
 
 // ----- Auth -----
 
+// Le backend AnythingLLM impose un username minuscule (regex /^[a-z][a-z0-9._@-]*$/).
+// On normalise (trim + minuscules) au MÊME endroit pour register ET login, sinon
+// « Plateforme@X.fr » serait rejeté à l'inscription, ou ne matcherait pas au login
+// (lookup sensible à la casse). Un email étant insensible à la casse, c'est sûr.
+function normalizeUsername(u) {
+  return String(u || '').trim().toLowerCase();
+}
+
 // Inscription via /api/sara/register (backend Sara). Crée user + auto-link
 // aux workspaces de la classe + émet JWT. Stocke token + user en localStorage.
-// Body : { username, password, classe, lang, program }
+// Body : { username, password, classe, lang, program, isParent?, parentEmail? }
 // Retour : user (objet) si OK, throw Error si KO.
-export async function register({ username, password, classe, lang, program }) {
+export async function register({ username, password, classe, lang, program, isParent = false, parentEmail = '' }) {
   const r = await fetch('/api/sara/register', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, password, classe, lang, program }),
+    body: JSON.stringify({ username: normalizeUsername(username), password, classe, lang, program, isParent, parentEmail }),
   });
   const data = await r.json().catch(() => ({}));
   if (!data?.token || !data?.user) {
@@ -154,7 +162,7 @@ export async function login(username, password) {
   const r = await fetch('/api/request-token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({ username: normalizeUsername(username), password }),
   });
   const data = await r.json().catch(() => ({}));
   if (!data?.valid || !data?.token) {
@@ -197,11 +205,13 @@ export function fetchCourse(workspaceSlug, threadSlug, objSlug) {
 
 // ----- Activities & render -----
 
+// `bloom` = step ID ("je-comprends" / "je-mentraine" / "je-reussis").
+// La colonne backend s'appelle toujours `bloomType` mais stocke des step IDs.
 export function fetchExercises(workspaceSlug, threadSlug, objSlug, bloom) {
   return getJson(
     `/exercises?workspace=${encodeURIComponent(workspaceSlug)}&thread=${encodeURIComponent(threadSlug)}&obj=${encodeURIComponent(objSlug)}&bloom=${encodeURIComponent(bloom)}`
   );
-  // → { objective, bloom, exercises: [{id, moduleType, ...}] }
+  // → { objective, bloom, exercises: [{id, moduleType, bloomType, ...}] }
 }
 
 // Contexte d'une activité par son seul id (matière/chapitre/objectif/bloom/type).
@@ -271,9 +281,9 @@ export async function fetchObjectiveProgressByWorkspace(workspaceId, userId) {
   return r.json();
 }
 
-// Lazy-create (ou récupère) une activity course extra (mindmap/video/...)
+// Lazy-create (ou récupère) une activity course extra (mindmap/video_course/...)
 // pour un objectif donné. Retour : { activityId, moduleType, hasContent }.
-// Si hasContent=false ET moduleType requiert un appel LLM (mindmap, video),
+// Si hasContent=false ET moduleType requiert un appel LLM (mindmap, video_course),
 // appelle ensuite triggerGenerate(activityId).
 export function ensureCourseExtra(workspaceSlug, threadKey, objSlug, moduleType) {
   return postJson('/course/extra/ensure', {

@@ -7,6 +7,7 @@ import { markActivityOpened, clearActivityOpened, recordActiveDay, getStreak, wa
 import { buildCoachContext } from '../lib/coach/context';
 import { pickCoachMessage } from '../lib/coach/engine';
 import CoachBubble from './CoachBubble';
+import OpenExerciseView from './OpenExerciseView';
 
 const STREAK_MILESTONES = [3, 7, 30];
 
@@ -61,6 +62,7 @@ function ActivitySheet({ mode, isOpen, onClose, currentSubject, currentThread, c
     setLoading(true);
     // currentThread.slug a un hash suffix → toujours préférer subchapterSlug si dispo
     const threadKey = currentThread.subchapterSlug || currentThread.slug;
+    // mode.id = step ID (je-comprends / je-mentraine / je-reussis), valeur de filtre directe.
     fetchExercises(currentSubject.slug, threadKey, currentObjective.slug, mode.id)
       .then((d) => {
         const list = d.exercises || [];
@@ -106,10 +108,56 @@ function ActivitySheet({ mode, isOpen, onClose, currentSubject, currentThread, c
     return () => { cancel = true; };
   }, [exercises, currentIdx]);
 
-  // Capture du résultat à la complétion : l'exercice (text2quiz même origine,
-  // ou H5P sur h5p.sara.education) postMessage son score. On normalise les deux
-  // formats puis on enregistre 1 ligne user_exercises avec correct/total/isCorrect.
+  // Capture du résultat à la complétion : enregistre 1 ligne user_exercises avec
+  // correct/total/isCorrect + nourrit le coach. Appelé par l'iframe (postMessage
+  // text2quiz/H5P/GeoGebra) ET par le rendu natif (OpenExerciseView.onResult).
   // Réussi = ≥ 80 % de bonnes réponses (aligné sur VALIDATE_THRESHOLD_SUCCESS).
+  function captureResult({ correct, total, isCorrect, rawData }) {
+    const cur = exercises[currentIdx];
+    const user = getCurrentUser();
+    const userId = user?.id;
+    const objId = currentObjective?.id;
+    if (!userId || !currentSubject?.id || !currentThread?.id || !objId || !cur?.id) return;
+
+    recordExercise({
+      userId,
+      deviceId: `u${userId}`,
+      workspaceId: currentSubject.id,
+      threadId: currentThread.id,
+      threadObjectiveId: objId,
+      activityId: cur.id,
+      objectiveTitle: currentObjective?.title || '',
+      statement: currentObjective?.title || '',
+      subchapter: currentThread?.name || '',
+      questionType: cur.moduleType || 'qcm',
+      correct,
+      total,
+      isCorrect,
+      response: JSON.stringify(rawData ?? { correct, total }),
+    }).catch(() => {});
+    // Exo terminé : on lève le signal d'abandon + on nourrit le streak du coach.
+    clearActivityOpened(cur.id);
+    recordActiveDay();
+
+    // Feedback immédiat (A1/A2/A3) + palier de streak (D4).
+    const streak = getStreak();
+    let streakMilestone = null;
+    if (STREAK_MILESTONES.includes(streak) && !wasMilestoneSeen(`day-streak:${streak}`)) {
+      markMilestoneSeen(`day-streak:${streak}`);
+      streakMilestone = streak;
+    }
+    const ok = isCorrect === true;
+    correctRunRef.current = ok ? correctRunRef.current + 1 : 0;
+    const fb = pickCoachMessage(buildCoachContext({
+      surface: 'activity',
+      event: ok ? 'exercise-correct' : 'exercise-incorrect',
+      correctRun: correctRunRef.current,
+      streakMilestone,
+      result: { correct, total },
+    }));
+    if (fb) setFeedbackMsg(fb);
+  }
+
   useEffect(() => {
     if (!isOpen) return;
     function onMessage(e) {
@@ -136,52 +184,11 @@ function ActivitySheet({ mode, isOpen, onClose, currentSubject, currentThread, c
         ? (correct / total) >= 0.8
         : (typeof d.success === 'boolean' ? d.success : null);
 
-      const cur = exercises[currentIdx];
-      const user = getCurrentUser();
-      const userId = user?.id;
-      const objId = currentObjective?.id;
-      if (!userId || !currentSubject?.id || !currentThread?.id || !objId || !cur?.id) return;
-
-      recordExercise({
-        userId,
-        deviceId: `u${userId}`,
-        workspaceId: currentSubject.id,
-        threadId: currentThread.id,
-        threadObjectiveId: objId,
-        activityId: cur.id,
-        objectiveTitle: currentObjective?.title || '',
-        statement: currentObjective?.title || '',
-        subchapter: currentThread?.name || '',
-        questionType: cur.moduleType || 'qcm',
-        correct,
-        total,
-        isCorrect,
-        response: JSON.stringify(d),
-      }).catch(() => {});
-      // Exo terminé : on lève le signal d'abandon + on nourrit le streak du coach.
-      clearActivityOpened(cur.id);
-      recordActiveDay();
-
-      // Feedback immédiat (A1/A2/A3) + palier de streak (D4).
-      const streak = getStreak();
-      let streakMilestone = null;
-      if (STREAK_MILESTONES.includes(streak) && !wasMilestoneSeen(`day-streak:${streak}`)) {
-        markMilestoneSeen(`day-streak:${streak}`);
-        streakMilestone = streak;
-      }
-      const ok = isCorrect === true;
-      correctRunRef.current = ok ? correctRunRef.current + 1 : 0;
-      const fb = pickCoachMessage(buildCoachContext({
-        surface: 'activity',
-        event: ok ? 'exercise-correct' : 'exercise-incorrect',
-        correctRun: correctRunRef.current,
-        streakMilestone,
-        result: { correct, total },
-      }));
-      if (fb) setFeedbackMsg(fb);
+      captureResult({ correct, total, isCorrect, rawData: d });
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, exercises, currentIdx, currentObjective, currentSubject, currentThread]);
 
   useEffect(() => {
@@ -195,10 +202,28 @@ function ActivitySheet({ mode, isOpen, onClose, currentSubject, currentThread, c
     };
   }, [isOpen, onClose]);
 
+  // P8 — Si l'activity courante a N sous-quizzes (1 par question), la nav
+  // Précédent/Suivant itère sur ces sous-quizzes au lieu d'activities. Chaque
+  // sous-quiz = 1 iframe avec 1 question = bouton Valider natif text2quiz.
+  // ⚠️ Hooks AVANT tout return conditionnel (rules of hooks).
+  const subQuizzes = rendered?.quizzes && rendered.quizzes.length > 1 ? rendered.quizzes : null;
+  const [subIdx, setSubIdx] = useState(0);
+  useEffect(() => { setSubIdx(0); }, [rendered?.dsl, currentIdx]);
+
   if (!mode) return null;
   const s = BLOOM_STYLES[mode.color];
   const total = exercises.length;
   const cur = exercises[currentIdx];
+
+  const activeQuiz = subQuizzes ? subQuizzes[subIdx] : rendered;
+  const navTotal = subQuizzes ? subQuizzes.length : total;
+  const navIdx = subQuizzes ? subIdx : currentIdx;
+  const navPrev = subQuizzes
+    ? () => setSubIdx((i) => Math.max(0, i - 1))
+    : () => setCurrentIdx((i) => Math.max(0, i - 1));
+  const navNext = subQuizzes
+    ? () => setSubIdx((i) => Math.min(navTotal - 1, i + 1))
+    : () => setCurrentIdx((i) => Math.min(total - 1, i + 1));
 
   return (
     <>
@@ -283,12 +308,12 @@ function ActivitySheet({ mode, isOpen, onClose, currentSubject, currentThread, c
             fontFamily: 'var(--font-ui)', fontSize: 13, color: s.ink,
           }}>
             <button
-              onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
-              disabled={currentIdx === 0}
+              onClick={navPrev}
+              disabled={navIdx === 0}
               style={{
                 border: 'none', background: 'transparent',
-                cursor: currentIdx === 0 ? 'not-allowed' : 'pointer',
-                opacity: currentIdx === 0 ? 0.4 : 1, color: s.ink, padding: '6px 10px', borderRadius: 6,
+                cursor: navIdx === 0 ? 'not-allowed' : 'pointer',
+                opacity: navIdx === 0 ? 0.4 : 1, color: s.ink, padding: '6px 10px', borderRadius: 6,
                 display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 600,
               }}
             >
@@ -296,19 +321,19 @@ function ActivitySheet({ mode, isOpen, onClose, currentSubject, currentThread, c
             </button>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={{ fontFamily: 'var(--font-mono)', opacity: 0.8 }}>
-                {t('activity.counter', { current: currentIdx + 1, total })}
+                {t('activity.counter', { current: navIdx + 1, total: navTotal })}
               </span>
-              {cur && (
+              {!subQuizzes && cur && (
                 <span style={{ fontSize: 11, opacity: 0.6 }}>· {cur.moduleType}</span>
               )}
             </div>
             <button
-              onClick={() => setCurrentIdx((i) => Math.min(total - 1, i + 1))}
-              disabled={currentIdx >= total - 1}
+              onClick={navNext}
+              disabled={navIdx >= navTotal - 1}
               style={{
                 border: 'none', background: 'transparent',
-                cursor: currentIdx >= total - 1 ? 'not-allowed' : 'pointer',
-                opacity: currentIdx >= total - 1 ? 0.4 : 1, color: s.ink, padding: '6px 10px', borderRadius: 6,
+                cursor: navIdx >= navTotal - 1 ? 'not-allowed' : 'pointer',
+                opacity: navIdx >= navTotal - 1 ? 0.4 : 1, color: s.ink, padding: '6px 10px', borderRadius: 6,
                 display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 600,
               }}
             >
@@ -328,19 +353,29 @@ function ActivitySheet({ mode, isOpen, onClose, currentSubject, currentThread, c
           {!loading && !error && total === 0 && (
             <div style={{ textAlign: 'center', color: s.ink, padding: 48 }}>
               <p style={{ fontSize: 18, fontFamily: 'var(--font-display)', fontStyle: 'italic', opacity: 0.8 }}>
-                {t('activity.empty', { verb: t(`bloom.${mode.id}.verbAction`) })}
+                {t('activity.empty', { verb: mode.verbAction || t(`bloom.${mode.id}.verbAction`) })}
               </p>
             </div>
           )}
           {!loading && !error && cur && !rendered && (
             <Loader variant="dots" size={32} color={s.accent} label={t('activity.generating')} />
           )}
-          {!loading && rendered && rendered.iframeUrl && (
-            <iframe
-              src={rendered.iframeUrl}
-              title={t('activity.exerciseAriaTitle', { n: currentIdx + 1 })}
-              style={{ flex: 1, width: '100%', border: 'none', background: 'white' }}
+          {!loading && activeQuiz?.native?.type === 'open_exercise' && (
+            <OpenExerciseView
+              questions={activeQuiz.native.questions}
+              accent={s.accent}
+              onResult={(d) => captureResult({
+                correct: d.correct,
+                total: d.total,
+                isCorrect: typeof d.success === 'boolean'
+                  ? d.success
+                  : (d.total > 0 ? d.correct / d.total >= 0.8 : null),
+                rawData: d,
+              })}
             />
+          )}
+          {!loading && activeQuiz && activeQuiz.iframeUrl && (
+            <QuizIframe rendered={activeQuiz} title={t('activity.exerciseAriaTitle', { n: navIdx + 1 })} />
           )}
         </div>
       </aside>
@@ -350,6 +385,52 @@ function ActivitySheet({ mode, isOpen, onClose, currentSubject, currentThread, c
         <CoachBubble msg={feedbackMsg} onDismiss={() => setFeedbackMsg(null)} />
       )}
     </>
+  );
+}
+
+// QuizIframe : iframe text2quiz avec handshake postMessage.
+// Le parent écoute `sara-quiz-ready` envoyé par text2quiz au boot, puis envoie
+// le DSL via postMessage. Fallback : push direct sur onLoad si le ready a déjà
+// été émis avant le mount du listener parent (rare mais possible).
+function QuizIframe({ rendered, title }) {
+  const iframeRef = useRef(null);
+  const sentRef = useRef(false);
+
+  function sendDsl() {
+    const win = iframeRef.current?.contentWindow;
+    if (!win || !rendered?.dsl) return;
+    try {
+      win.postMessage({ type: 'sara-quiz-dsl', dsl: rendered.dsl }, '*');
+      sentRef.current = true;
+    } catch (_) { /* ignore */ }
+  }
+
+  // À chaque nouveau DSL (changement de sous-quiz dans P8), on re-pousse via
+  // postMessage. L'iframe garde la même `src`, donc onLoad ne se redéclenche
+  // pas — sans ce push, text2quiz resterait bloqué sur le 1er sous-quiz.
+  useEffect(() => {
+    sentRef.current = false;
+    // Push direct si contentWindow est déjà disponible (cas pagination).
+    if (iframeRef.current?.contentWindow && rendered?.dsl) {
+      sendDsl();
+    }
+    const onMsg = (ev) => {
+      if (ev?.data?.type === 'sara-quiz-ready' && ev.source === iframeRef.current?.contentWindow) {
+        sendDsl();
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, [rendered?.dsl]);
+
+  return (
+    <iframe
+      ref={iframeRef}
+      src={rendered.iframeUrl}
+      title={title}
+      style={{ flex: 1, width: '100%', border: 'none', background: 'white' }}
+      onLoad={() => { sentRef.current = false; sendDsl(); }}
+    />
   );
 }
 

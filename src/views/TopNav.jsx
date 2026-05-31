@@ -5,8 +5,20 @@ import { getSchedule } from '../lib/schedule';
 import { countUpcoming } from '../lib/notifications-local';
 import { useTranslation } from '../lib/i18n';
 
+// Libellé programme : utilise la traduction si elle existe, sinon prettifie la
+// valeur brute ("brevet-2026" → "Brevet 2026") au lieu d'afficher la clé i18n.
+function programLabel(t, program) {
+  const key = `topnav.program.${program}`;
+  const translated = t(key);
+  if (translated !== key) return translated;
+  return String(program || '')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 // Top navigation bar
-function TopNav({ currentClass, onLogo, onChangeClass, onLogout, onOpenPlanning, onOpenNotifications, notificationsRefreshKey }) {
+function TopNav({ currentClass, currentSubject, onLogo, onChangeClass, onLogout, onOpenPlanning, onOpenNotifications, notificationsRefreshKey }) {
+  const subjectLabel = currentSubject?.shortName || currentSubject?.name || '';
   return (
     <div style={{
       position: 'sticky', top: 0, zIndex: 50,
@@ -45,7 +57,7 @@ function TopNav({ currentClass, onLogo, onChangeClass, onLogout, onOpenPlanning,
             }}>
               <span style={{ width: 8, height: 8, borderRadius: 999, background: cycleColor(currentClass.cycleId).solid, flexShrink: 0 }} />
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {currentClass.label} · {currentClass.subject || 'Mathématiques'}
+                {currentClass.label}{subjectLabel ? ` · ${subjectLabel}` : ''}
               </span>
               <LIcon name="chevron-right" size={14} color="var(--ink-500)" style={{ transform: 'rotate(90deg)', flexShrink: 0 }} />
             </button>
@@ -54,17 +66,149 @@ function TopNav({ currentClass, onLogo, onChangeClass, onLogout, onOpenPlanning,
 
         <div style={{ flex: 1 }} />
 
-        <LangSwitch />
+        <span className="sara-topnav-tools">
+          <LangSwitch />
+          <TopNavIconButtons
+            onOpenPlanning={onOpenPlanning}
+            onOpenNotifications={onOpenNotifications}
+            refreshKey={notificationsRefreshKey}
+          />
+        </span>
 
-        <TopNavIconButtons
-          onOpenPlanning={onOpenPlanning}
-          onOpenNotifications={onOpenNotifications}
-          refreshKey={notificationsRefreshKey}
-        />
+        <span className="sara-topnav-kebab">
+          <KebabMenu
+            onOpenPlanning={onOpenPlanning}
+            onOpenNotifications={onOpenNotifications}
+            refreshKey={notificationsRefreshKey}
+          />
+        </span>
 
         <UserMenu onLogout={onLogout} currentClass={currentClass} onChangeClass={onChangeClass} />
       </div>
     </div>
+  );
+}
+
+// ─── Menu kebab (mobile) : regroupe Lang + Notifications + Planning ───────
+function KebabMenu({ onOpenPlanning, onOpenNotifications, refreshKey }) {
+  const { t, lang, setLang } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [count, setCount] = useState(0);
+  const popRef = useRef(null);
+  const btnRef = useRef(null);
+
+  useEffect(() => {
+    if (!getToken()) return;
+    let cancelled = false;
+    const tick = () => {
+      getSchedule()
+        .then((d) => { if (!cancelled) setCount(countUpcoming(d?.slots || [])); })
+        .catch(() => {});
+    };
+    tick();
+    const id = setInterval(tick, 60000);
+    return () => { cancelled = true; clearInterval(id); };
+  }, [refreshKey]);
+
+  useEffect(() => {
+    if (!open) return;
+    function handler(e) {
+      if (popRef.current && !popRef.current.contains(e.target)
+          && btnRef.current && !btnRef.current.contains(e.target)) {
+        setOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [open]);
+
+  const row = {
+    width: '100%', padding: '10px 12px',
+    display: 'flex', alignItems: 'center', gap: 10,
+    background: 'transparent', border: 'none', cursor: 'pointer',
+    fontFamily: 'var(--font-ui)', fontSize: 14, fontWeight: 500,
+    color: 'var(--ink-900)', textAlign: 'left', borderRadius: 'var(--r-sm)',
+  };
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        onClick={() => setOpen((v) => !v)}
+        aria-label={t('topnav.more') || 'Menu'}
+        aria-expanded={open}
+        style={{
+          width: 38, height: 38, borderRadius: 999,
+          border: '1px solid var(--line)', background: 'var(--surface)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          cursor: 'pointer', flexShrink: 0, position: 'relative',
+        }}
+      >
+        <LIcon name="more-vertical" size={18} color="var(--ink-700)" />
+        {count > 0 && (
+          <span aria-hidden="true" style={{
+            position: 'absolute', top: -2, right: -2,
+            minWidth: 18, height: 18, padding: '0 5px', borderRadius: 999,
+            background: '#DC2626', color: 'white',
+            fontFamily: 'var(--font-ui)', fontSize: 10, fontWeight: 700, lineHeight: '18px',
+            textAlign: 'center', boxShadow: '0 0 0 2px var(--surface)',
+          }}>{count > 99 ? '99+' : String(count)}</span>
+        )}
+      </button>
+
+      {open && (
+        <div ref={popRef} style={{
+          position: 'absolute', top: 64,
+          right: 'clamp(8px, 2vw, 24px)',
+          width: 'min(88vw, 260px)',
+          background: 'var(--surface)',
+          border: '1px solid var(--line)',
+          borderRadius: 'var(--r-lg)',
+          boxShadow: 'var(--shadow-xl)',
+          zIndex: 200, padding: 8,
+        }}>
+          <button onClick={() => { setOpen(false); onOpenNotifications?.(); }} style={row}>
+            <LIcon name="bell" size={18} color="var(--ink-700)" />
+            <span style={{ flex: 1 }}>{t('topnav.notifications')}</span>
+            {count > 0 && (
+              <span style={{
+                minWidth: 20, height: 18, padding: '0 6px', borderRadius: 999,
+                background: '#DC2626', color: 'white', fontSize: 10, fontWeight: 700,
+                lineHeight: '18px', textAlign: 'center',
+              }}>{count > 99 ? '99+' : String(count)}</span>
+            )}
+          </button>
+          <button onClick={() => { setOpen(false); onOpenPlanning?.(); }} style={row}>
+            <LIcon name="calendar" size={18} color="var(--ink-700)" />
+            <span>{t('topnav.planning')}</span>
+          </button>
+          {/* P13 — Sélecteur de langue masqué (lot FR-only). Réactiver avec EN.
+          <div style={{ height: 1, background: 'var(--line)', margin: '6px 8px' }} />
+          <div style={{ padding: '6px 12px', display: 'flex', gap: 8, alignItems: 'center' }}>
+            <span style={{ fontFamily: 'var(--font-ui)', fontSize: 12, color: 'var(--ink-500)', flex: 1 }}>
+              {t('topnav.info.lang') || 'Langue'}
+            </span>
+            {[
+              { code: 'fr', flag: '🇫🇷' },
+              { code: 'en', flag: '🇺🇸' },
+            ].map((o) => (
+              <button
+                key={o.code}
+                onClick={() => setLang(o.code)}
+                aria-pressed={lang === o.code}
+                style={{
+                  width: 34, height: 30, borderRadius: 999,
+                  background: lang === o.code ? 'var(--primary-600)' : 'transparent',
+                  border: '1px solid var(--line)', cursor: 'pointer',
+                  fontSize: 16, padding: 0,
+                }}
+              >{o.flag}</button>
+            ))}
+          </div>
+          */}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -126,8 +270,11 @@ function LangSwitch() {
   const { lang, setLang } = useTranslation();
   const opts = [
     { code: 'fr', flag: '🇫🇷', label: 'Français' },
-    { code: 'en', flag: '🇺🇸', label: 'English' },
+    // P13 — EN masqué temporairement (lot FR-only). Réactiver pour multi-langues.
+    // { code: 'en', flag: '🇺🇸', label: 'English' },
   ];
+  // 1 seule langue → bouton inutile, on cache.
+  if (opts.length < 2) return null;
   return (
     <div style={{
       display: 'flex', gap: 2, padding: 2,
@@ -246,7 +393,7 @@ function UserMenu({ onLogout, currentClass, onChangeClass }) {
           }}>
             <InfoRow label={t('topnav.info.class')} value={currentClass?.label || userSettings.classe || '—'} />
             {userSettings.program && (
-              <InfoRow label={t('topnav.info.program')} value={t(`topnav.program.${userSettings.program}`)} />
+              <InfoRow label={t('topnav.info.program')} value={programLabel(t, userSettings.program)} />
             )}
             {userSettings.lang && (
               <InfoRow label={t('topnav.info.lang')} value={userSettings.lang === 'fr' ? 'Français' : userSettings.lang.toUpperCase()} />

@@ -330,6 +330,16 @@ html, body {
   .sara-navlabel { display: none; }
 }
 
+/* TopNav — outils (lang + cloche + planning) en ligne sur desktop, regroupés
+ * dans un menu kebab sur mobile. `display: contents` laisse les enfants
+ * participer au flex parent (gap respecté). */
+.sara-topnav-tools { display: contents; }
+.sara-topnav-kebab { display: none; }
+@media (max-width: 640px) {
+  .sara-topnav-tools { display: none; }
+  .sara-topnav-kebab { display: inline-flex; }
+}
+
 
 /* ────────────────────────────────────────────────────────────────────────
  * Defensive RWD pour fiche LLM-generated : empêche tout enfant de la fiche

@@ -167,20 +167,23 @@ function SubjectView({ currentClass, subjects = [], currentSubject, onSelectSubj
         </div>
       )}
 
-      <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', marginBottom: 28 }}>
-        <div>
+      <div style={{
+        display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between',
+        gap: 16, flexWrap: 'wrap', marginBottom: 28,
+      }}>
+        <div style={{ minWidth: 0, flex: '1 1 auto' }}>
           <Eyebrow>{currentClass?.label || ''} {activeSubject ? `· ${activeSubject.shortName}` : ''}</Eyebrow>
           <h1 style={{
             fontFamily: 'var(--font-display)',
-            fontSize: 44, fontWeight: 500, letterSpacing: '-0.02em',
+            fontSize: 'clamp(28px, 6vw, 44px)', fontWeight: 500, letterSpacing: '-0.02em',
             margin: '10px 0 0', color: 'var(--ink-900)', lineHeight: 1.1,
           }}>{t('subject.h1')}</h1>
         </div>
-        <div style={{ textAlign: 'right' }}>
+        <div style={{ textAlign: 'right', flex: '0 1 auto' }}>
           <div style={{ fontFamily: 'var(--font-mono)', fontSize: 13, color: 'var(--ink-500)', whiteSpace: 'nowrap' }}>
             {validatedObjectives} / {totalObjectives} {t('subject.objectives')} · {pct}&nbsp;%
           </div>
-          <div style={{ width: 220, marginTop: 8 }}>
+          <div style={{ width: 'min(220px, 60vw)', marginTop: 8 }}>
             <ProgressBar value={validatedObjectives} total={totalObjectives || 1} height={6} />
           </div>
         </div>
@@ -190,8 +193,11 @@ function SubjectView({ currentClass, subjects = [], currentSubject, onSelectSubj
         <div style={{
           display: 'flex', gap: 6, marginBottom: 28,
           padding: 4, background: 'var(--paper-deep)',
-          borderRadius: 'var(--r-md)', width: 'fit-content',
-          flexWrap: 'wrap', maxWidth: '100%',
+          borderRadius: 'var(--r-md)',
+          // Mobile : 1 seule ligne avec scroll horizontal (au lieu de wrap).
+          flexWrap: 'nowrap', overflowX: 'auto', maxWidth: '100%',
+          WebkitOverflowScrolling: 'touch',
+          scrollbarWidth: 'thin',
         }}>
           {subjects.map((sub) => (
             <button
@@ -208,6 +214,7 @@ function SubjectView({ currentClass, subjects = [], currentSubject, onSelectSubj
                 color: activeSubjectSlug === sub.slug ? 'var(--ink-900)' : 'var(--ink-500)',
                 cursor: 'pointer',
                 display: 'inline-flex', alignItems: 'center', gap: 8,
+                flexShrink: 0, whiteSpace: 'nowrap',
               }}
             >
               {sub.shortName}
@@ -225,7 +232,7 @@ function SubjectView({ currentClass, subjects = [], currentSubject, onSelectSubj
         {loadingThreads ? (
           <p style={{ color: 'var(--ink-500)' }}>{t('common.loading')}</p>
         ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 14 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 280px), 1fr))', gap: 14 }}>
             {threads.map((th) => (
               <ChapterCard
                 key={th.id}

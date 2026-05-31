@@ -1238,8 +1238,15 @@ function PlanModal({ slots, availability, onCancel, onCreated }) {
     async function loadAll() {
       setLoadingWs(true);
       try {
+        // P14 — Restreint aux matières de la CLASSE de l'utilisateur (sa
+        // classe est la seule pertinente pour planifier ses révisions).
+        let userClass = null;
+        try { userClass = JSON.parse(getCurrentUser()?.userSettings || '{}').classe || null; } catch (_) {}
         const cat = await fetchCatalog();
-        const classes = (cat.cycles || []).flatMap((c) => c.classes || []).filter((cl) => cl.hasContent);
+        const allClasses = (cat.cycles || []).flatMap((c) => c.classes || []).filter((cl) => cl.hasContent);
+        const classes = userClass
+          ? allClasses.filter((cl) => cl.slug === userClass)
+          : allClasses;
         const lists = await Promise.all(
           classes.map((cl) => fetchSubjects(cl.slug).then((d) => d.subjects || []).catch(() => []))
         );

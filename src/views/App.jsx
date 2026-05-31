@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { LIcon, Loader } from '../lib/components';
+import { Loader } from '../lib/components';
 import {
   fetchCatalog,
   fetchSubjects,
@@ -27,6 +27,7 @@ import { getSchedule } from '../lib/schedule';
 import { getAvailability } from '../lib/availability';
 import { createChapterTaskChain } from '../lib/tasks';
 import { useTranslation } from '../lib/i18n';
+import { buildStepMode } from '../lib/steps';
 
 // Auto-création d'une chaîne SRS quand l'élève commence un objectif d'un chapitre.
 // Fire-and-forget, silencieux. Anti-doublon géré par createChapterTaskChain.
@@ -67,21 +68,9 @@ function classFromWorkspaceSlug(workspaceSlug) {
   return workspaceSlug.split('-')[0];
 }
 
-// Reconstruit un "mode" Bloom (id+couleur+emoji+libellés) attendu par
-// ActivitySheet, à partir du seul id de niveau — utilisé par le lien profond
-// /a/<id> qui n'a que le bloomType de l'activité.
-const BLOOM_COLOR = { memoriser: 'rose', comprendre: 'amber', appliquer: 'sky', analyser: 'violet' };
-const BLOOM_EMOJI = { memoriser: '🧠', comprendre: '💡', appliquer: '✍️', analyser: '🔍' };
-function buildBloomMode(id, t) {
-  if (!id) return null;
-  return {
-    id,
-    color: BLOOM_COLOR[id] || 'sky',
-    emoji: BLOOM_EMOJI[id] || '✍️',
-    label: t(`bloom.${id}.label`),
-    sub: t(`bloom.${id}.sub`),
-  };
-}
+// Lien profond /a/<id> : `ctx.bloom` est désormais directement un step ID
+// (je-comprends / je-mentraine / je-reussis) — la colonne `bloomType` en BDD
+// stocke ces valeurs depuis 2026-05-26. Plus de mapping bloom→step nécessaire.
 
 // Main app shell — fetch /catalog au boot, gère la navigation entre 3 écrans.
 //
@@ -131,6 +120,9 @@ function App({ onLogout, guest = false, onRequestAuth }) {
   // intention d'ouverture en attente le temps que la fiche s'amorce.
   const [targetActivityId, setTargetActivityId] = useState(null);
   const pendingActivityRef = useRef(null);
+  // "Changer de classe" : force le cycle-picker même si l'élève a une classe
+  // enregistrée (sinon syncFromUrl le renverrait direct dans sa classe au cas `/`).
+  const forceCyclePickerRef = useRef(false);
   // Id de l'activité actuellement affichée dans un sheet (exercice courant de
   // l'ActivitySheet) → reflété dans l'URL en ?exercice=<id> (lien vivant, option A).
   const [currentExoId, setCurrentExoId] = useState(null);
@@ -200,6 +192,13 @@ function App({ onLogout, guest = false, onRequestAuth }) {
     // Cas / : home picker, SAUF si l'élève a déjà choisi sa classe (userSettings.classe)
     // → redirige direct vers /cycle/<classe> pour atterrir sur SubjectView.
     if (parts.length === 0) {
+      // "Changer de classe" demandé : on reste sur le picker (bypass auto-redirect).
+      if (forceCyclePickerRef.current) {
+        forceCyclePickerRef.current = false;
+        setScreen('cycle-picker');
+        setSheetOpen(false);
+        return;
+      }
       const u = getCurrentUser();
       let userClasse = null;
       try { userClasse = JSON.parse(u?.userSettings || '{}').classe || null; } catch {}
@@ -396,7 +395,7 @@ function App({ onLogout, guest = false, onRequestAuth }) {
     pendingActivityRef.current = null;
     if (ctx.activityType === 'exercise') {
       setTargetActivityId(ctx.activityId);
-      setActiveBloom(buildBloomMode(ctx.bloom, t));
+      setActiveBloom(buildStepMode(ctx.bloom, t));
     } else if (ctx.moduleType !== 'fiche') {
       setActiveContent({ moduleType: ctx.moduleType, activityId: ctx.activityId });
     }
@@ -590,38 +589,8 @@ function App({ onLogout, guest = false, onRequestAuth }) {
     } catch (_) {}
   };
 
-  // Examen d'objectif : ensure l'activity exam (niveau objectif) puis ouvre
-  // ContentSheet (qui force /generate → questions LLM fraîches → H5P book).
-  const launchObjectiveExam = async () => {
-    const obj = threadObjectives[objectiveIndex];
-    if (!currentSubject || !currentThread || !obj) return;
-    try {
-      const tk = currentThread.subchapterSlug || currentThread.slug;
-      const { ensureCourseExtra } = await import('../lib/api');
-      const ensured = await ensureCourseExtra(currentSubject.slug, tk, obj.slug, 'exam');
-      if (!ensured?.activityId) return;
-      setActiveContent({ moduleType: 'exam', activityId: ensured.activityId });
-    } catch (e) {
-      console.error('[launchObjectiveExam] failed', e);
-    }
-  };
-
-  // Examen de chapitre : ensure l'activity chapter_exam (niveau thread) puis
-  // ouvre ContentSheet (force /generate → questions de tous les objectifs).
-  const launchChapterExam = async () => {
-    if (!currentSubject || !currentThread) return;
-    try {
-      const tk = currentThread.subchapterSlug || currentThread.slug;
-      const { ensureChapterExam } = await import('../lib/api');
-      const ensured = await ensureChapterExam(currentSubject.slug, tk);
-      if (!ensured?.activityId) return;
-      setActiveContent({ moduleType: 'chapter_exam', activityId: ensured.activityId });
-    } catch (e) {
-      console.error('[launchChapterExam] failed', e);
-    }
-  };
-
   const goBackToCycle = () => {
+    forceCyclePickerRef.current = true; // empêche le rebond auto vers la classe enregistrée
     setSheetOpen(false);
     setScreen('cycle-picker');
   };
@@ -649,6 +618,7 @@ function App({ onLogout, guest = false, onRequestAuth }) {
       {screen !== 'cycle-picker' && (
         <TopNav
           currentClass={currentClass}
+          currentSubject={currentSubject}
           onLogo={guest ? () => setAuthPromptOpen(true) : goBackToCycle}
           onChangeClass={guest ? () => setAuthPromptOpen(true) : goBackToCycle}
           onLogout={guest ? () => setAuthPromptOpen(true) : onLogout}
@@ -688,7 +658,6 @@ function App({ onLogout, guest = false, onRequestAuth }) {
           onPrev={() => navigateObjective(Math.max(0, objectiveIndex - 1))}
           onNext={() => navigateObjective(Math.min(threadObjectives.length - 1, objectiveIndex + 1))}
           onLaunchActivity={(bloom) => { setTargetActivityId(null); setActiveBloom(bloom); }}
-          onLaunchObjectiveExam={launchObjectiveExam}
           onLaunchContent={async (moduleType, activityId) => {
             // Si on connaît déjà l'activityId (extras present dans course), open direct
             if (activityId) {
@@ -706,7 +675,7 @@ function App({ onLogout, guest = false, onRequestAuth }) {
               // Pour mindmap/video : si pas de content, déclenche /generate en background
               // (ContentSheet poll ensuite via fetchRender). Pour interactive_video, content
               // peut rester null — l'adapter le déduit. interactive_book idem.
-              if (!ensured.hasContent && !['interactive_video', 'interactive_book', 'interactive_video_course'].includes(moduleType)) {
+              if (!ensured.hasContent && !['interactive_book'].includes(moduleType)) {
                 triggerGenerate(ensured.activityId).catch(() => {});
               }
               setActiveContent({ moduleType, activityId: ensured.activityId });
@@ -736,7 +705,6 @@ function App({ onLogout, guest = false, onRequestAuth }) {
           isOpen={sheetOpen}
           onClose={closeSheet}
           onOpenObjective={openObjective}
-          onLaunchChapterExam={launchChapterExam}
         />
       )}
 
@@ -774,13 +742,6 @@ function App({ onLogout, guest = false, onRequestAuth }) {
         onChange={() => setNotifRefreshKey((k) => k + 1)}
       />
 
-      <DemoNav
-        screen={screen}
-        setScreen={setScreen}
-        sheetOpen={sheetOpen}
-        setSheetOpen={setSheetOpen}
-      />
-
       {guest && authPromptOpen && (
         <AuthPromptModal
           onLogin={() => { setAuthPromptOpen(false); onRequestAuth?.('login'); }}
@@ -791,7 +752,7 @@ function App({ onLogout, guest = false, onRequestAuth }) {
             if (!ctx) return;
             if (ctx.activityType === 'exercise') {
               setTargetActivityId(ctx.activityId);
-              setActiveBloom(buildBloomMode(ctx.bloom, t));
+              setActiveBloom(buildStepMode(ctx.bloom, t));
             } else if (ctx.moduleType !== 'fiche') {
               setActiveContent({ moduleType: ctx.moduleType, activityId: ctx.activityId });
             }
@@ -801,50 +762,6 @@ function App({ onLogout, guest = false, onRequestAuth }) {
         />
       )}
     </>
-  );
-}
-
-// Floating demo nav (sans Auth → on a retiré le bouton "Auth")
-function DemoNav({ screen, setScreen, sheetOpen, setSheetOpen }) {
-  const screens = [
-    { id: 'cycle-picker', label: '1 · Classe',     icon: 'menu' },
-    { id: 'subject',      label: '2 · Chapitres',  icon: 'book-open' },
-    { id: 'fiche',        label: '3 · Fiche',      icon: 'file-text' },
-  ];
-  const goTo = (id) => {
-    setScreen(id);
-    if (id !== 'subject') setSheetOpen(false);
-  };
-  return (
-    <div style={{
-      position: 'fixed', bottom: 20, left: 20, transform: 'none',
-      background: 'var(--ink-900)', color: 'white',
-      borderRadius: 999, padding: 5,
-      display: 'flex', gap: 2,
-      boxShadow: 'var(--shadow-lg)', zIndex: 70,
-      fontFamily: 'var(--font-ui)',
-    }}>
-      {screens.map((s) => (
-        <button
-          key={s.id}
-          onClick={() => goTo(s.id)}
-          style={{
-            display: 'inline-flex', alignItems: 'center', gap: 6,
-            padding: '7px 14px',
-            borderRadius: 999,
-            background: screen === s.id ? 'var(--gold-500)' : 'transparent',
-            color: screen === s.id ? 'var(--ink-900)' : 'rgba(255,255,255,0.7)',
-            border: 'none',
-            fontFamily: 'var(--font-ui)', fontSize: 12, fontWeight: 600,
-            cursor: 'pointer',
-            transition: 'all 140ms var(--ease-out)',
-          }}
-        >
-          <LIcon name={s.icon} size={13} color="currentColor" />
-          {s.label}
-        </button>
-      ))}
-    </div>
   );
 }
 

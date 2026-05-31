@@ -8,7 +8,7 @@ import { firstUnvalidatedIndex, isValidated } from '../lib/coach/context';
 // Data fournie par App.jsx via props `thread` (le chapitre) + `objectives`.
 // Progression : on lit le `status` par objectif renvoyé par le backend
 // (objectivesProgression.js) — aucune règle de validation côté front.
-function ChapterSheet({ chapterId, thread, objectives = [], currentClass, isOpen, onClose, onOpenObjective, onLaunchChapterExam }) {
+function ChapterSheet({ chapterId, thread, objectives = [], currentClass, isOpen, onClose, onOpenObjective }) {
   const { t } = useTranslation();
   // Map threadObjectiveId → progression { attempted, correct, successRate, status }.
   const [progressByObj, setProgressByObj] = useState({});
@@ -154,12 +154,9 @@ function ChapterSheet({ chapterId, thread, objectives = [], currentClass, isOpen
           padding: '14px 20px',
           borderTop: '1px solid var(--line)',
           background: 'var(--paper)',
-          display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+          display: 'flex', justifyContent: 'flex-end', alignItems: 'center',
           gap: 12, flexWrap: 'wrap',
         }}>
-          {/* Examen du chapitre : génère un H5P InteractiveBook couvrant tous les
-              objectifs. Désactivé si le chapitre n'a aucun objectif. */}
-          <ChapterExamButton onClick={onLaunchChapterExam} disabled={total === 0} />
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             {nextIdx >= 0 ? (
               <>
@@ -179,34 +176,6 @@ function ChapterSheet({ chapterId, thread, objectives = [], currentClass, isOpen
         </div>
       </aside>
     </>
-  );
-}
-
-// Bouton « Examen du chapitre » — teinte graphite (même identité visuelle que
-// le bouton Examen d'objectif dans FicheView), distinct du CTA "Reprendre".
-function ChapterExamButton({ onClick, disabled = false }) {
-  const { t } = useTranslation();
-  const [hover, setHover] = React.useState(false);
-  return (
-    <button
-      onClick={disabled ? undefined : onClick}
-      onMouseEnter={() => !disabled && setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      disabled={disabled}
-      style={{
-        display: 'inline-flex', alignItems: 'center', gap: 8,
-        padding: '9px 14px', borderRadius: 'var(--r-md)',
-        background: hover ? '#2A2620' : '#34302A',
-        color: '#FBF7EF', border: '1px solid #4A453D',
-        cursor: disabled ? 'not-allowed' : 'pointer',
-        opacity: disabled ? 0.5 : 1,
-        fontFamily: 'var(--font-ui)', fontSize: 13, fontWeight: 600,
-        transition: 'background 140ms var(--ease-out)',
-      }}
-    >
-      <span style={{ fontSize: 15, lineHeight: 1 }}>📝</span>
-      {t('exam.chapter.label')}
-    </button>
   );
 }
 

@@ -24,6 +24,78 @@
   - [ ] `[video:avatar:key]` (`text2quiz/src/routes/saraTokens.js:138`, actuellement `return ''`)
   - [ ] Affichage HINT / OK / KO (`text2quiz/src/routes/checkQuestions.js:47`)
 - [ ] **[front]** Implémenter le module **Interactive Book** (`comingSoon: true`, `src/views/FicheView.jsx:44`) ou le retirer proprement
+- [ ] **[tooling]** Lancer `sara-qa/src/prompt-server.js` en service permanent (visualiseur prompts LLM existant déjà)
+  - port défaut : 8770 ; lecture seule sur `anythingllm.db`
+  - reconstruit le prompt EXACT par activity (template META + fiche injectée + MEDIA + JSON/DSL) et affiche le `content` stocké à côté
+  - cmd : `cd /var/www/sara-qa && pm2 start src/prompt-server.js --name sara-prompt-server -- --port=8770 --host=127.0.0.1 && pm2 save`
+  - exposition : SSH tunnel `-L 8770:127.0.0.1:8770` OU vhost Apache dédié (auth basic recommandée)
+- [ ] **[prompts]** Revoir le prompt de génération des **exemples corrigés** (moduleType `example`)
+  - Fichier : `saralearn-anythingllm/server/utils/sara/activity/jsonPrompts.js` (entrée `example`, vers la ligne 502)
+  - Aujourd'hui le LLM rédige 1-N exemples markdown pas-à-pas à partir de la fiche
+  - À vérifier : couverture des cas concrets typiques de l'objectif, profondeur du « pourquoi » à chaque étape, niveau de difficulté adapté au niveau scolaire (CP→2nde), absence de méta-discours
+  - Critère succès : ouvrir 3-5 objectifs variés et juger si les exemples sont utiles à l'élève
+- [ ] **[prompts]** Revoir les prompts de génération des exercices **je-comprends** et **je-reussis**
+  - Fichiers : `saralearn-anythingllm/server/utils/sara/exercises/templates.js` (`STEP_MODULE_PROMPTS` + `BLOOM_INTENT`)
+  - `je-comprends` actuellement : flashcards + summary (multichoice commenté). À tester sur des objectifs réels, vérifier que summary distingue bien les phrases proches/leurres, que les flashcards couvrent toutes les définitions du cours
+  - `je-reussis` actuellement : `open_exercise` autonome niveau évaluation. À vérifier que le LLM produit vraiment du niveau examen (pas trop facile, pas méta), avec corrections modèles complètes
+  - Critère succès : ouvrir 3-5 objectifs variés (math, français, histoire, anglais) et juger qualité pédagogique des exos générés
+- [ ] **[video]** Enregistrer le retour de l'API sara-video dans `activities.content`
+  - Aujourd'hui : moduleType `video` génère via LLM (slides JSON) + appelle sara-video pour produire la mp4 ; on perd le `videoId` / URL / `slideDurations` / `subtitlesSrt` retournés
+  - À faire : stocker dans `activity.content` le payload sara-video complet (`videoId`, `url`, `slideDurations`, `subtitlesSrt`, `status`) pour permettre re-lecture sans re-générer + sync overlays interactifs
+  - Endpoints concernés : `POST /api/sara/videos` (création) et `GET /api/videos/:id` (status + slideDurations exposées via patch sara-video, cf. mémoire `project_sara_video_slidedurations`)
+  - Fichier probable : `saralearn-anythingllm/server/endpoints/student.js` (generate course `video`) — capter la réponse et merger dans `activity.content` avant le `prisma.update`
+- [ ] **[front/design]** Revoir le design des boutons « Explore le cours » dans `FicheView`
+  - Aujourd'hui : 4 boutons larges (minWidth 200, padding 18×16, emoji 28, label 18) en scroll horizontal
+  - À faire : plus petits (compact, ~140-160px de large, emoji 22, label 14) ET visuellement plus proches de la fiche (rapprocher le marginTop, peut-être les coller en surplomb de la fiche)
+  - Composant : `ContentButton` (FicheView.jsx vers ligne 644)
+- [ ] **[front/design]** Fiche de révision : **scroll interne** au lieu du scroll global de la page
+  - Aujourd'hui : la fiche occupe toute la hauteur et toute la page scroll
+  - À faire : conteneur fiche avec `max-height` + `overflow-y: auto` → l'élève scrolle dans la fiche sans perdre les boutons (header, navigation Préc/Suiv, contenus, étapes Bloom) qui restent visibles
+  - Fichier : `FicheView.jsx` (bloc `<FicheContent>` autour de ligne 380)
+- [ ] **[front/coach]** **Pagination exemple par exemple** + bouton **« J'ai pas compris »** sur le module `example`
+  - Aujourd'hui : ContentSheet `ExampleBody` rend TOUT le markdown des exemples en un seul bloc scrollable
+  - À faire :
+    - Split le markdown sur `---` (séparateur entre exemples imposé par le prompt) → tableau d'exemples
+    - 1 exemple affiché à la fois + Précédent/Suivant + indicateur `i/N`
+    - Bouton « J'ai pas compris » sur chaque exemple → POST `/api/sara/example/explain` avec `{activityId, exampleIdx}` → LLM reformule l'étape qui coince ou propose une variante plus simple
+    - Affichage de la réponse coach dans la même sheet, repliable
+  - Fichier : `sara-student/src/views/ContentSheet.jsx` (`ExampleBody`)
+  - Bénéfice : focus sur 1 exemple, possibilité de demander de l'aide ciblée
+- [ ] **[t2q/coach]** Boutons **« J'ai besoin d'aide »** / **« J'ai pas compris »** dans chaque exercice
+  - Pendant un exercice : 2 boutons (ou 1 menu) à côté de la question pour appeler le LLM en contexte
+  - Comportement : POST `/api/sara/exercise/help` avec `{activityId, questionIdx, currentAnswer?, helpType: 'hint'|'explain'}`
+  - Backend construit le prompt à partir de la fiche + énoncé + correction attendue + (si fourni) tentative élève
+  - LLM répond en bulle markdown : indice court ("hint"), explication ré-écrite simplement ("explain"), ou exemple corrigé pas-à-pas
+  - Front : affiche la réponse dans la `ActivitySheet` au-dessus du quiz (pas dans l'iframe — bulle React stylée coach)
+  - Tracking : enregistrer le type d'aide demandé dans `user_exercises` pour analyser les difficultés
+  - Bénéfice : élève non bloqué, garde l'autonomie + signal pour le coach Sara
+- [ ] **[t2q/front]** Pagination exercice par exercice dans la `ActivitySheet`
+  - Aujourd'hui : text2quiz affiche TOUTES les questions d'une activity en scroll vertical (5-8 flashcards d'affilée, etc.)
+  - À faire : 1 question à la fois + bouton Précédent / Suivant en bas, indicateur `i/N`
+  - Implémenté côté text2quiz (déjà 1 iframe par activity côté sara-student) : passer en mode "wizard step" interne au quiz
+  - Fichiers concernés : `text2quiz/src/routes/Questions.svelte` (logique pagination) + `text2quiz/src/routes/Results.svelte` (déclenché en fin de séquence)
+  - Bénéfice élève dys : focus sur 1 question, pas de surcharge visuelle
+- [ ] **[audio]** Feature **podcast** sur les cartes mentales — version audio narrée
+  - Idée : générer un podcast (mp3) à partir de la `description` de la mindmap (texte voix-off déjà produit par le LLM, cf. mindmap parseRawOutput)
+  - Réutilise le pipeline Suno (`saralearn-video` voix-off) — voix off seule, pas de slides
+  - Bouton dédié 🎧 « Écouter la carte mentale » dans le FicheView (à côté de 🧠 Carte mentale)
+  - Stockage : nouveau moduleType `mindmap_podcast` OU champ `audioUrl` sur l'activity mindmap
+  - Permet à l'élève dys d'écouter en boucle (voiture, transports) sans lire — gros gain accessibilité
+- [ ] **[audio]** Feature **podcast** sur les fiches de révision — version audio narrée de la fiche
+  - Idée : générer un podcast (mp3) qui lit toute la fiche section par section (titre, summary, body)
+  - Le LLM produit d'abord un script voix-off à partir de `fiche.content` (JSON sections), puis Suno génère l'audio
+  - Bouton dédié 🎧 « Écouter la fiche » dans le FicheView (en tête de page, à côté du titre objectif)
+  - Stockage : nouveau moduleType `fiche_podcast` ou champ `audioUrl` sur l'activity fiche
+  - Lecture en boucle pour révision auditive (dys, transports, sport) — complément naturel de la fiche écrite
+  - Synergie : si la fiche évolue (regen), invalider le podcast existant et signaler à l'élève « nouveau podcast dispo »
+- [ ] **[video]** Étendre `sara-video` pour gérer plusieurs types de contenu (mindmap, example, fiche…) avec timing par slide
+  - Repo : `/var/www/saralearn-video/`
+  - Aujourd'hui : sara-video ne sait fabriquer qu'une vidéo classique à partir de slides `{title, narration, exercises}`
+  - À faire :
+    - Ajouter un champ `type` au payload `POST /api/sara/videos` : `slides` (actuel) / `mindmap` / `example` / `fiche`. Pour chaque type, un renderer adapté côté `sara-video` (mindmap → rendu SVG markmap-view ; example → markdown ; fiche → sections JSON)
+    - Pendant la génération **Suno** (voice-off) : exploiter le retour `get-timestamped-lyrics` pour produire un tableau précis `slideDurations[]` (déjà partiellement fait via `project_sara_video_slidedurations`, à étendre aux nouveaux types)
+    - Exposer le `slideDurations` final dans `GET /api/videos/:id` afin que sara-student puisse positionner les overlays H5P/quiz au bon moment
+  - Cible : 1 vidéo par moduleType (mindmap → vidéo expliquant la carte ; example → vidéo guidée des exemples), avec synchronisation parfaite voix-off / image
 
 ## Coach Sara
 

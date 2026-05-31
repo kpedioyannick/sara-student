@@ -73,7 +73,8 @@ function AuthLangSwitch() {
   const { lang, setLang } = useTranslation();
   const opts = [
     { code: 'fr', flag: '🇫🇷', label: 'Français' },
-    { code: 'en', flag: '🇺🇸', label: 'English' },
+    // P13 — EN masqué temporairement (lot FR-only). Réactiver pour multi-langues.
+    // { code: 'en', flag: '🇺🇸', label: 'English' },
   ];
   return (
     <div style={{
@@ -290,14 +291,15 @@ function RegisterView({ onSubmit }) {
     program: null,    // 'fr' | 'us'  (step 1)
     username: '',     // identifiant libre — login ou email (step 2)
     password: '',     // mdp ≥ 6 chars (step 2)
+    isParent: false,  // P12 — case "Je suis parent" (step 2)
+    parentEmail: '',  // P12 — email recommandé pour recevoir les progrès (step 2)
     klass: null,      // ex 'ce1' (fr) ou '7th' (us) (step 3)
   });
   const set = (patch) => setForm({ ...form, ...patch });
   const TOTAL = 3;
+  const [parentModalOpen, setParentModalOpen] = React.useState(false);
 
-  async function handleSignup() {
-    // Lang déduit du programme : usa → 'en', sinon 'fr'. Le sélecteur drapeaux
-    // du TopNav permettra de basculer après login.
+  async function doSignup() {
     const userLang = form.program === 'usa' ? 'en' : 'fr';
     const { register } = await import('../lib/api');
     const user = await register({
@@ -306,8 +308,18 @@ function RegisterView({ onSubmit }) {
       classe: form.klass,
       lang: userLang,
       program: form.program,
+      isParent: form.isParent,
+      parentEmail: form.isParent ? form.parentEmail.trim() : '',
     });
     onSubmit(user);
+  }
+
+  function handleSignup() {
+    if (form.isParent) {
+      setParentModalOpen(true);
+    } else {
+      doSignup();
+    }
   }
 
   return (
@@ -320,6 +332,64 @@ function RegisterView({ onSubmit }) {
       {step === 1 && <RegStepProgram form={form} set={set} onNext={() => setStep(2)} />}
       {step === 2 && <RegStepCredentials form={form} set={set} onNext={() => setStep(3)} onBack={() => setStep(1)} />}
       {step === 3 && <RegStepClass form={form} set={set} onSubmit={handleSignup} onBack={() => setStep(2)} />}
+
+      {parentModalOpen && (
+        <ParentModeModal
+          onConfirm={() => { setParentModalOpen(false); doSignup(); }}
+          onCancel={() => setParentModalOpen(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+// P12 — Modal expliquant au parent que le compte sera partagé avec l'enfant.
+function ParentModeModal({ onConfirm, onCancel }) {
+  return (
+    <div role="dialog" aria-modal="true" onClick={onCancel} style={{
+      position: 'fixed', inset: 0, background: 'rgba(26,24,20,0.55)',
+      display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 300,
+      padding: 20,
+    }}>
+      <div onClick={(e) => e.stopPropagation()} style={{
+        background: 'var(--surface)', borderRadius: 'var(--r-lg)',
+        padding: 28, width: 'min(480px, 100%)', boxShadow: 'var(--shadow-xl)',
+        fontFamily: 'var(--font-ui)',
+      }}>
+        <h3 style={{
+          margin: '0 0 12px', fontFamily: 'var(--font-display)',
+          fontSize: 22, fontWeight: 500, color: 'var(--ink-900)',
+        }}>
+          👨‍👩‍👧 Compte parent
+        </h3>
+        <p style={{ margin: '0 0 12px', color: 'var(--ink-700)', lineHeight: 1.55, fontSize: 14 }}>
+          Ce compte sera <strong>partagé avec ton enfant</strong>. Tu devras lui transmettre
+          les identifiants pour qu'il puisse l'utiliser au quotidien.
+        </p>
+        <p style={{ margin: '0 0 12px', color: 'var(--ink-700)', lineHeight: 1.55, fontSize: 14 }}>
+          Pense à renseigner ton email : tu recevras périodiquement un résumé des
+          progrès de ton enfant (fonctionnalité bientôt active).
+        </p>
+        <p style={{ margin: '0 0 20px', color: 'var(--ink-500)', fontSize: 13 }}>
+          Tu pourras suivre ce qu'il fait en te connectant avec les mêmes identifiants.
+        </p>
+        <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+          <button onClick={onCancel} style={{
+            padding: '10px 18px', background: 'var(--surface-sunk)', color: 'var(--ink-900)',
+            border: '1px solid var(--line-strong)', borderRadius: 'var(--r-md)',
+            cursor: 'pointer', fontFamily: 'var(--font-ui)', fontWeight: 500, fontSize: 14,
+          }}>
+            Modifier
+          </button>
+          <button onClick={onConfirm} style={{
+            padding: '10px 18px', background: 'var(--primary-600)', color: 'white',
+            border: 'none', borderRadius: 'var(--r-md)',
+            cursor: 'pointer', fontFamily: 'var(--font-ui)', fontWeight: 600, fontSize: 14,
+          }}>
+            J'ai compris, créer le compte
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -367,7 +437,8 @@ function RegStepProgram({ form, set, onNext }) {
   const { t } = useTranslation();
   const PROGRAMS_NEW = [
     { id: 'france', flag: '🇫🇷', label: 'France', sub: 'Programme scolaire français' },
-    { id: 'usa',    flag: '🇺🇸', label: 'United States', sub: 'US K-12 curriculum' },
+    // P13 — Programme US masqué temporairement (lot FR-only). Réactiver pour multi-programmes.
+    // { id: 'usa',    flag: '🇺🇸', label: 'United States', sub: 'US K-12 curriculum' },
   ];
   const valid = !!form.program;
   return (
@@ -428,6 +499,43 @@ function RegStepCredentials({ form, set, onNext, onBack }) {
           </button>
         </div>
       </AuthField>
+
+      {/* P12 — rôle parent */}
+      <label style={{
+        display: 'flex', alignItems: 'flex-start', gap: 10, cursor: 'pointer',
+        padding: '10px 12px', borderRadius: 'var(--r-md)',
+        background: form.isParent ? 'var(--primary-50, #F2EDFE)' : 'var(--surface-sunk)',
+        border: `1px solid ${form.isParent ? 'var(--primary-600)' : 'var(--line)'}`,
+        transition: 'all 160ms var(--ease-out)',
+      }}>
+        <input
+          type="checkbox"
+          checked={form.isParent}
+          onChange={(e) => set({ isParent: e.target.checked })}
+          style={{ marginTop: 3, accentColor: 'var(--primary-600)', cursor: 'pointer' }}
+        />
+        <div style={{ flex: 1 }}>
+          <div style={{ fontFamily: 'var(--font-ui)', fontWeight: 600, fontSize: 14, color: 'var(--ink-900)' }}>
+            👨‍👩‍👧 Je suis parent
+          </div>
+          <div style={{ fontSize: 12, color: 'var(--ink-500)', marginTop: 2, lineHeight: 1.4 }}>
+            Coche si c'est toi (le parent) qui inscris ton enfant. Tu partageras le compte avec lui.
+          </div>
+        </div>
+      </label>
+
+      {form.isParent && (
+        <AuthField label="Ton email (recommandé)" hint="Pour recevoir les progrès de ton enfant">
+          <input
+            type="email"
+            value={form.parentEmail}
+            onChange={(e) => set({ parentEmail: e.target.value })}
+            placeholder="parent@exemple.fr"
+            autoComplete="email"
+            style={authInput}
+          />
+        </AuthField>
+      )}
 
       <div style={{ display: 'flex', gap: 10, marginTop: 4 }}>
         <button type="button" onClick={onBack} style={secondaryBtn}>
