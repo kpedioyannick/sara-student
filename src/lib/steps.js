@@ -6,6 +6,7 @@ export const STEP_GROUPS = [
   { id: 'je-comprends', emoji: '🧠', color: 'rose'   },
   { id: 'je-mentraine', emoji: '✍️', color: 'sky'    },
   { id: 'je-reussis',   emoji: '🏆', color: 'violet' },
+  { id: 'examen',       emoji: '📝', color: 'amber'  },
 ];
 
 export function findStepGroupById(stepId) {
@@ -18,6 +19,7 @@ export const STEP_I18N = {
   'je-comprends': { label: 'step.jeComprends.label', sub: 'step.jeComprends.sub', verbAction: 'step.jeComprends.verbAction' },
   'je-mentraine': { label: 'step.jeMentraine.label', sub: 'step.jeMentraine.sub', verbAction: 'step.jeMentraine.verbAction' },
   'je-reussis':   { label: 'step.jeReussis.label',   sub: 'step.jeReussis.sub',   verbAction: 'step.jeReussis.verbAction' },
+  'examen':       { label: 'step.examen.label',      sub: 'step.examen.sub',      verbAction: 'step.examen.verbAction' },
 };
 
 // Construit un "mode" (shape consommée par ActivitySheet et BloomButton) à partir

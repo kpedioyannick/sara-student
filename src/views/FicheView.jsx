@@ -4,7 +4,7 @@ import { useTranslation } from '../lib/i18n';
 import { getSchedule } from '../lib/schedule';
 import { getAvailability } from '../lib/availability';
 import { hasSrsChainForThread, hasActiveTaskForThread, createChapterTaskChain, SRS_INTERVALS_DAYS } from '../lib/tasks';
-import { fetchObjectiveProgress, getCurrentUser } from '../lib/api';
+import { fetchObjectiveProgress, getCurrentUser, fetchThreadAnnales, isBrevetWorkspace, fetchRelatedObjectives } from '../lib/api';
 import { buildCoachContext, deriveObjStatus, isValidated } from '../lib/coach/context';
 import { pickCoachMessage } from '../lib/coach/engine';
 import { wasMilestoneSeen, markMilestoneSeen } from '../lib/coachState';
@@ -14,8 +14,15 @@ import { STEP_GROUPS, STEP_I18N } from '../lib/steps';
 // STEPS : 3 boutons étapes pédagogiques (regroupent les 4 Bloom backend).
 // Aggrégation : un clic « Je comprends » ouvre les exos Mémo + Comp dans la
 // même ActivitySheet (via `mode.blooms = [...]`, cf. lib/steps.js).
-function getStepList(t) {
-  return STEP_GROUPS.map((g) => ({
+// `hideMentraine` : sur le workspace Brevet, le step « Je m'entraîne » n'est ni
+// affiché ni généré (cf. décision produit) → on le retire de la liste des boutons.
+// `hideExamen` : le step « Examen » ouvre les annales paginées (exam_native
+// supprimé) → masqué là où aucune annale n'existe (donc visible sur Brevet).
+function getStepList(t, { hideMentraine = false, hideExamen = false } = {}) {
+  return STEP_GROUPS
+    .filter((g) => !(hideMentraine && g.id === 'je-mentraine'))
+    .filter((g) => !(hideExamen && g.id === 'examen'))
+    .map((g) => ({
     id: g.id,
     blooms: g.blooms,
     color: g.color,
@@ -30,7 +37,7 @@ function getStepList(t) {
 // Données passées par App.jsx via `course` ({objective, fiche, extras}) et
 // `objectives` (liste pour la nav précédent/suivant).
 //
-// `course.extras` contient les IDs des activities course/{mindmap,video,interactive_video}
+// `course.extras` contient les IDs des activities course/{mindmap,video_course,example}
 // pour brancher les 3 boutons "Contenus" sur ContentSheet.
 // Même format que BloomButton (emoji 28 + label display + sub) — hauteur identique.
 function getContentButtons(t) {
@@ -38,21 +45,30 @@ function getContentButtons(t) {
     { key: 'example',            label: t('content.example.label'),     emoji: '📚',
       sub: t('content.example.sub'),
       bg: '#FFF4D1', bgHover: '#FFE8A8', fg: '#5C4500', accent: '#D49B00' },
-    { key: 'mindmap',            label: t('content.mindmap.label'),     emoji: '🧠',
-      sub: t('content.mindmap.sub'),
-      bg: '#D6F5E5', bgHover: '#BFEED7', fg: '#0F4D32', accent: '#0E9F6E' },
+    // Bouton « Carte mentale » désactivé (mis en commentaire 2026-06-03, à la demande).
+    // { key: 'mindmap',            label: t('content.mindmap.label'),     emoji: '🧠',
+    //   sub: t('content.mindmap.sub'),
+    //   bg: '#D6F5E5', bgHover: '#BFEED7', fg: '#0F4D32', accent: '#0E9F6E' },
     { key: 'video_course',       label: t('content.videoCourse.label'), emoji: '🎬',
       sub: t('content.videoCourse.sub'),
       bg: '#FFE2C7', bgHover: '#FFD3A8', fg: '#5B2E07', accent: '#E07A36' },
   ];
 }
 
-function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubject, currentThread, chapterTitle, course, onBack, onPrev, onNext, onLaunchActivity, onLaunchContent, onRefetchCourse, refreshSignal, guest = false, onRequireAuth }) {
+// Palette par couleur de step — partagée entre BloomButton (cartes in-flow) et
+// la barre CTA sticky mobile (boutons compacts).
+const STEP_PALETTE = {
+  rose:   { bg: '#FFE0E8', fg: '#6A0F33' },
+  amber:  { bg: '#FCEBC2', fg: '#5C3A02' },
+  sky:    { bg: '#CFE7FB', fg: '#03345C' },
+  violet: { bg: '#E1D5FB', fg: '#2A1A5C' },
+};
+
+function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubject, currentThread, chapterTitle, course, onBack, onPrev, onNext, onLaunchActivity, onLaunchAnnaleSession, onLaunchContent, onRefetchCourse, onOpenLinkedObjective, refreshSignal, guest = false, onRequireAuth }) {
   const { t } = useTranslation();
   // Mode invité : tout bouton « connecté » déclenche la modal d'auth au lieu de
   // son action. gate(fn) renvoie le handler à brancher selon le mode.
   const gate = (fn) => (guest ? () => onRequireAuth?.() : fn);
-  const STEPS = getStepList(t);
   const CONTENT_BUTTONS = getContentButtons(t);
   const objective = course?.objective || objectives[objectiveIndex] || null;
   const ficheContent = course?.fiche?.content || '';
@@ -82,6 +98,68 @@ function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubje
       .catch(() => { if (!cancel) setProgressByObj({}); });
     return () => { cancel = true; };
   }, [currentThread?.id, refreshSignal]);
+
+  // ─── Annales du chapitre (section "S'entraîner sur les annales") ──────────
+  const [annales, setAnnales] = useState([]);
+  useEffect(() => {
+    const tId = currentThread?.id;
+    const objId = objective?.id;
+    if (!tId) { setAnnales([]); return; }
+    let cancel = false;
+    fetchThreadAnnales(tId, objId)
+      .then((d) => { if (!cancel) setAnnales(Array.isArray(d?.annales) ? d.annales : []); })
+      .catch(() => { if (!cancel) setAnnales([]); });
+    return () => { cancel = true; };
+  }, [currentThread?.id, objective?.id]);
+
+  // ─── Objectifs liés (mapping Brevet ↔ 3e, cf. objective_links) ────────────
+  // Tous les liens portent kind="brevet" → l'autre côté arrive dans `brevet`.
+  // Sur une fiche Brevet, ce sont les objectifs de 3e à réviser ; sur une fiche
+  // 3e, c'est l'objectif Brevet correspondant. Le bloc se masque si vide.
+  const [linkedObjs, setLinkedObjs] = useState([]);
+  useEffect(() => {
+    const objId = objective?.id;
+    if (!objId) { setLinkedObjs([]); return; }
+    let cancel = false;
+    fetchRelatedObjectives(objId)
+      .then((d) => {
+        if (cancel) return;
+        const list = [...(d?.brevet || []), ...(d?.related || [])]
+          .filter((o) => o && o.slug && o.workspace?.slug)
+          .sort((a, b) => (b.score || 0) - (a.score || 0));
+        setLinkedObjs(list);
+      })
+      .catch(() => { if (!cancel) setLinkedObjs([]); });
+    return () => { cancel = true; };
+  }, [objective?.id]);
+
+  // Sens du lien (pour le libellé du bloc) : depuis une fiche Brevet on pointe
+  // vers la 3e, depuis une fiche 3e on pointe vers le Brevet.
+  const onBrevetFiche = isBrevetWorkspace(currentSubject);
+
+  function openLinkedObjective(o) {
+    const tKey = o.thread?.subchapterSlug || o.thread?.slug;
+    if (!o.workspace?.slug || !tKey || !o.slug) return;
+    onOpenLinkedObjective?.(`/s/${o.workspace.slug}/${tKey}/${o.slug}`);
+  }
+
+  // Steps affichés : masque « Je m'entraîne » sur Brevet, et « Examen » quand
+  // aucune annale n'existe (le step Examen ouvre les annales paginées).
+  const STEPS = getStepList(t, {
+    hideMentraine: isBrevetWorkspace(currentSubject),
+    hideExamen: annales.length === 0,
+  });
+
+  // Clic sur un step : « Examen » ouvre les annales du chapitre en sheet paginé
+  // (réutilise le mode annaleItems de ContentSheet) ; les autres lancent l'activité.
+  function launchStep(s) {
+    if (s.id === 'examen' && annales.length > 0) {
+      const items = annales.map((a) => ({ activityId: a.activityId, exo: a.exo ?? null, theme: a.theme || null }));
+      onLaunchAnnaleSession?.(items, '');
+      return;
+    }
+    onLaunchActivity(s);
+  }
 
   // Message coach inline (next-step selon le statut de l'objectif courant).
   const coachMsg = useMemo(() => {
@@ -359,18 +437,15 @@ function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubje
           </div>
 
           {/* Markdown content (rendu depuis course.fiche.content).
-              Scroll interne : la fiche ne pousse plus les boutons Explore /
-              Bloom hors du viewport — l'élève scrolle dans la fiche tandis
-              que header + boutons restent visibles. */}
+              Pas de scroll interne : la fiche coule dans le flux de la page
+              (un seul scroll). Sur mobile, la barre CTA sticky garde les
+              activités accessibles ; les boutons Explore suivent la fiche. */}
           <div style={{
             background: 'var(--surface)',
             border: '1px solid var(--line)',
             borderRadius: 'var(--r-lg)',
             padding: '28px 36px',
             boxShadow: 'var(--shadow-sm)',
-            maxHeight: 'min(58vh, 640px)',
-            overflowY: 'auto',
-            overscrollBehavior: 'contain',
           }}>
             <FicheContent content={ficheContent} />
           </div>
@@ -381,9 +456,7 @@ function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubje
           <div style={{ marginTop: 12 }}>
             <Eyebrow color="var(--ink-500)">{t('fiche.exploreCourse')}</Eyebrow>
             <div style={{
-              display: 'flex', gap: 10, marginTop: 8,
-              overflowX: 'auto', paddingBottom: 6,
-              scrollSnapType: 'x mandatory', WebkitOverflowScrolling: 'touch',
+              display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 8,
             }}>
               {CONTENT_BUTTONS.map((b) => {
                 const requirementMissing = b.requires && !course?.extras?.[b.requires];
@@ -399,8 +472,14 @@ function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubje
             </div>
           </div>
 
-          {/* Bloom activity launchers */}
-          <div style={{ marginTop: 36 }}>
+          {/* Annales Brevet : plus de cartes individuelles ici — l'accès se fait
+              via le step 📝 Examen (ouvre les annales du chapitre en sheet paginé,
+              cf. launchStep). L'état `annales` reste utilisé pour afficher/masquer
+              ce step (hideExamen). */}
+
+          {/* Bloom activity launchers (in-flow — masqué sur mobile au profit
+              de la barre CTA sticky ci-dessous). */}
+          <div className="fiche-cta-inflow" style={{ marginTop: 36 }}>
             <Eyebrow color="var(--ink-500)">{t('fiche.launchActivity')}</Eyebrow>
             <div style={{
               display: 'flex', gap: 12, marginTop: 12,
@@ -408,9 +487,68 @@ function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubje
               scrollSnapType: 'x mandatory', WebkitOverflowScrolling: 'touch',
             }}>
               {STEPS.map((s) => (
-                <BloomButton key={s.id} mode={s} onClick={gate(() => onLaunchActivity(s))} />
+                <BloomButton key={s.id} mode={s} onClick={gate(() => launchStep(s))} />
               ))}
             </div>
+          </div>
+
+          {/* Objectifs liés (Brevet ↔ 3e) — placés après les activités. Hauteur
+              fixe avec scroll interne pour ne pas allonger la page quand la liste
+              est longue. Masqué si aucun lien. Chaque ligne ouvre la fiche de
+              l'objectif lié (deep-link cross-workspace). */}
+          {linkedObjs.length > 0 && (
+            <div style={{ marginTop: 36 }}>
+              <Eyebrow color="var(--ink-500)">
+                {onBrevetFiche ? t('fiche.linked.titleBrevet') : t('fiche.linked.titleThird')}
+              </Eyebrow>
+              <div style={{
+                display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10,
+                maxHeight: 280, overflowY: 'auto',
+                paddingRight: 4, WebkitOverflowScrolling: 'touch',
+              }}>
+                {linkedObjs.map((o) => (
+                  <LinkedObjectiveRow
+                    key={o.id}
+                    obj={o}
+                    onClick={gate(() => openLinkedObjective(o))}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Espace réservé sous le dernier bloc pour ne pas être caché par la
+              barre sticky (mobile uniquement, cf. .fiche-cta-spacer). */}
+          <div className="fiche-cta-spacer" aria-hidden="true" />
+
+          {/* Barre CTA sticky — visible sur mobile uniquement. Les 3 étapes
+              restent toujours accessibles, quel que soit le scroll de la fiche. */}
+          <div className="fiche-cta-sticky" role="group" aria-label={t('fiche.launchActivity')}>
+            {STEPS.map((s) => {
+              const c = STEP_PALETTE[s.color] || STEP_PALETTE.violet;
+              return (
+                <button
+                  key={s.id}
+                  onClick={gate(() => launchStep(s))}
+                  style={{
+                    flex: 1, minWidth: 0,
+                    display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3,
+                    background: c.bg, color: c.fg, border: 'none',
+                    borderRadius: 'var(--r-md)', padding: '9px 6px',
+                    cursor: 'pointer', fontFamily: 'var(--font-ui)',
+                    boxShadow: 'var(--shadow-sm)',
+                  }}
+                >
+                  <span style={{ fontSize: 20, lineHeight: 1 }}>{s.emoji}</span>
+                  <span style={{
+                    fontSize: 11, fontWeight: 700, lineHeight: 1.1, textAlign: 'center',
+                    whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%',
+                  }}>
+                    {s.label}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </>
       ) : (
@@ -450,62 +588,10 @@ function FicheView({ objectiveIndex, objectives = [], currentClass, currentSubje
 }
 
 // ----- Fiche markdown rendering --------------------------------------
-// On reçoit la fiche brute (markdown stocké en DB) et on la rend via `marked`.
-// Le style suit les conventions R_viz : Newsreader pour h1/h2/h3, Manrope
-// pour le body, etc. (cf. .fiche-md dans sara-design.css à compléter).
-import { marked } from 'marked';
-import DOMPurify from 'dompurify';
-import katex from 'katex';
-
-// Rend une formule LaTeX en HTML KaTeX (output html-only → DOMPurify n'en strip
-// rien). throwOnError:false : une formule cassée retombe en texte au lieu de
-// faire planter le rendu.
-function renderKatex(tex, displayMode) {
-  try {
-    return katex.renderToString(tex.trim(), { displayMode, throwOnError: false, output: 'html' });
-  } catch (_) {
-    return displayMode ? `$$${tex}$$` : `\\(${tex}\\)`;
-  }
-}
-
-// Le LLM met du LaTeX `\(…\)` (inline) et `$$…$$` / `\[…\]` (display) dans le
-// markdown. On EXTRAIT ces formules AVANT `marked` (sinon il interprète les
-// `_`, `*`, `\` des formules), on les rend via KaTeX, puis on réinsère le HTML
-// aux placeholders APRÈS le markdown. Sanitisation finale (contenu LLM non fiable).
-function withMath(md, renderInner) {
-  const store = [];
-  const stash = (html) => { const tok = `@@KMATH${store.length}@@`; store.push(html); return tok; };
-  const protectedMd = String(md)
-    .replace(/\$\$([\s\S]+?)\$\$/g, (_, t) => stash(renderKatex(t, true)))
-    .replace(/\\\[([\s\S]+?)\\\]/g, (_, t) => stash(renderKatex(t, true)))
-    .replace(/\\\(([\s\S]+?)\\\)/g, (_, t) => stash(renderKatex(t, false)));
-  const html = renderInner(protectedMd)
-    .replace(/@@KMATH(\d+)@@/g, (_, i) => store[Number(i)] ?? '');
-  return DOMPurify.sanitize(html);
-}
-
-// La fiche est stockée en JSON { title, sections:[{ kind, title, summary, body }] }
-// où `body` est du markdown. On rend chaque section ; fallback markdown brut si
-// `content` n'est pas du JSON parsable (filet de sécurité).
-function renderMarkdown(md) {
-  if (!md) return '';
-  try {
-    return withMath(md, (s) => marked.parse(s, { breaks: true, gfm: true }));
-  } catch (_) {
-    return String(md).replace(/[<>]/g, '');
-  }
-}
-
-// Variante inline (pas de bloc <p>) pour les champs courts comme `summary`,
-// qui contiennent du **gras** et du LaTeX et étaient rendus en texte brut.
-function renderInlineMarkdown(md) {
-  if (!md) return '';
-  try {
-    return withMath(md, (s) => marked.parseInline(s, { breaks: true, gfm: true }));
-  } catch (_) {
-    return String(md).replace(/[<>]/g, '');
-  }
-}
+// Rendu markdown + KaTeX mutualisé dans lib/markdown.js (extension marked
+// officielle, plus de surface regex maison). La fiche est stockée en JSON
+// { title, sections:[{ kind, title, summary, body }] } où `body` est du markdown.
+import { renderMarkdown, renderInlineMarkdown } from '../lib/markdown';
 
 function FicheContent({ content }) {
   const fiche = React.useMemo(() => {
@@ -544,9 +630,59 @@ function FicheContent({ content }) {
               dangerouslySetInnerHTML={{ __html: renderMarkdown(s.body) }}
             />
           )}
+          {s.explanation && (
+            <p className="fiche-section-explanation">{s.explanation}</p>
+          )}
         </section>
       ))}
     </div>
+  );
+}
+
+// ----- Linked objective row ------------------------------------------
+// Ligne cliquable vers un objectif lié (Brevet ↔ 3e). Affiche le titre de
+// l'objectif + sa matière/chapitre, avec un chevron. Au clic → deep-link.
+function LinkedObjectiveRow({ obj, onClick }) {
+  const [hover, setHover] = React.useState(false);
+  // Fil d'Ariane « Classe · Matière · Chapitre » : workspace.name colle classe
+  // et matière ("3eme — Mathématiques"), on le re-sépare sur le tiret cadratin.
+  const wsParts = String(obj.workspace?.name || '').split(/\s*[—–-]\s*/).filter(Boolean);
+  const context = [...wsParts, obj.thread?.name].filter(Boolean).join(' · ');
+  return (
+    <button
+      onClick={onClick}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      style={{
+        display: 'flex', alignItems: 'center', gap: 12, width: '100%',
+        textAlign: 'left', cursor: 'pointer',
+        background: hover ? 'var(--primary-50, #F2EDFE)' : 'var(--surface)',
+        border: `1px solid ${hover ? 'var(--primary-600)' : 'var(--line)'}`,
+        borderRadius: 'var(--r-md)', padding: '12px 14px',
+        boxShadow: hover ? 'var(--shadow-md)' : 'var(--shadow-sm)',
+        transition: 'all 160ms var(--ease-out)',
+        fontFamily: 'var(--font-ui)',
+      }}
+    >
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{
+          display: 'block', fontFamily: 'var(--font-display)',
+          fontSize: 15, fontWeight: 500, color: 'var(--ink-900)',
+          lineHeight: 1.3,
+        }}>
+          {obj.title}
+        </span>
+        {context && (
+          <span style={{
+            display: 'block', fontSize: 12, color: 'var(--ink-500)', marginTop: 2,
+            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          }}>
+            {context}
+          </span>
+        )}
+      </span>
+      <LIcon name="chevron-right" size={18} color="var(--primary-600)" />
+    </button>
   );
 }
 

@@ -10,11 +10,19 @@
   },
   "dependencies": {
     "dompurify": "^3.4.5",
+    "katex": "^0.16.47",
     "marked": "^18.0.3",
+    "marked-katex-extension": "^5.1.10",
     "mermaid": "^11.15.0",
+    "pdfjs-dist": "^6.0.227",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^6.26.2"
+    "react-easy-crop": "^5.5.7",
+    "react-markdown": "^10.1.0",
+    "react-router-dom": "^6.26.2",
+    "rehype-katex": "^7.0.1",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.3",

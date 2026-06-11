@@ -302,6 +302,8 @@ html, body {
 .fiche-section { display: flex; flex-direction: column; }
 .fiche-section-title { font-family: var(--font-display); font-size: 24px; font-weight: 500; color: var(--primary-700); margin: 0 0 6px; letter-spacing: var(--tracking-tight); line-height: 1.2; }
 .fiche-section-summary { font-family: var(--font-display); font-style: italic; color: var(--ink-900); margin: 0 0 12px; padding: 8px 16px; border-left: 3px solid var(--gold-500); background: var(--gold-100); border-radius: 0 var(--r-sm) var(--r-sm) 0; font-size: var(--t-md); }
+.fiche-section-explanation { font-family: var(--font-ui); color: var(--ink-700); margin: 0 0 4px; padding: 10px 16px 10px 42px; position: relative; background: var(--primary-50, #eef4ff); border-radius: var(--r-sm); line-height: var(--lh-relaxed); font-size: var(--t-base); }
+.fiche-section-explanation::before { content: "💬"; position: absolute; left: 14px; top: 10px; font-size: 18px; }
 
 .fiche-md { font-family: var(--font-ui); color: var(--ink-700); line-height: var(--lh-relaxed); font-size: var(--t-base); }
 .fiche-md h1 { font-family: var(--font-display); font-size: 26px; font-weight: 500; color: var(--primary-700); margin: 0 0 14px; letter-spacing: var(--tracking-tight); line-height: 1.15; }
@@ -405,4 +407,28 @@ html, body {
   max-width: 100%;
   padding-left: 22px;
   box-sizing: border-box;
+}
+
+/* ─── Fiche : barre CTA sticky mobile ───────────────────────────────────
+   Sur mobile, la fiche a un scroll interne + des boutons en dessous → l'élève
+   croit être arrivé en bas alors que les activités sont hors viewport.
+   On épingle les 3 étapes (Je comprends / m'entraîne / réussis) en bas de
+   l'écran et on masque le bloc in-flow équivalent. Desktop : inchangé. */
+.fiche-cta-sticky { display: none; }
+.fiche-cta-spacer { display: none; }
+
+@media (max-width: 768px) {
+  .fiche-cta-inflow { display: none; }            /* remplacé par la barre sticky */
+  .fiche-cta-spacer { display: block; height: 84px; } /* place sous le dernier bloc */
+  .fiche-cta-sticky {
+    display: flex;
+    position: fixed;
+    left: 0; right: 0; bottom: 0;
+    z-index: 140;                                  /* sous les sheets (150/160) */
+    gap: 8px;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+    background: var(--surface);
+    border-top: 1px solid var(--line-strong);
+    box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.08);
+  }
 }

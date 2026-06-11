@@ -8,11 +8,14 @@ import {
   fetchObjectives,
   fetchCourse,
   fetchActivityContext,
+  fetchThreadAnnales,
   getToken,
   getCurrentUser,
   logout,
   consumeOAuthRedirect,
+  guestRegister,
 } from '../lib/api';
+import { groupAnnaleSessions } from '../lib/annales';
 import TopNav from './TopNav';
 import CyclePicker from './CyclePicker';
 import SubjectView from './SubjectView';
@@ -23,6 +26,7 @@ import ContentSheet from './ContentSheet';
 import AuthShell from './AuthShell';
 import PlanningSheet from './PlanningSheet';
 import NotificationsSheet from './NotificationsSheet';
+import HistoryView from './HistoryView';
 import { getSchedule } from '../lib/schedule';
 import { getAvailability } from '../lib/availability';
 import { createChapterTaskChain } from '../lib/tasks';
@@ -67,6 +71,19 @@ function classFromWorkspaceSlug(workspaceSlug) {
   if (!workspaceSlug) return null;
   return workspaceSlug.split('-')[0];
 }
+// Résout la classe d'un workspace pour bootstrapper la nav depuis l'URL.
+// Cas normal : le slug est préfixé par la classe ("3eme-mathematiques" → "3eme").
+// Cas workspace PARTAGÉ (ex "brevet", sans préfixe classe — cf. shared_workspaces) :
+// le prefix "brevet" n'est pas une classe → on retombe sur la classe enregistrée
+// de l'élève (userSettings.classe). Sans ça, un reload sur /s/brevet/… ne résout
+// aucune classe, syncFromUrl abandonne, et l'effet state→URL renvoie l'élève à `/`.
+function resolveClassForWorkspace(catalog, workspaceSlug) {
+  const cls = findClass(catalog, classFromWorkspaceSlug(workspaceSlug));
+  if (cls) return cls;
+  let userClasse = null;
+  try { userClasse = JSON.parse(getCurrentUser()?.userSettings || '{}').classe || null; } catch {}
+  return userClasse ? findClass(catalog, userClasse) : null;
+}
 
 // Lien profond /a/<id> : `ctx.bloom` est désormais directement un step ID
 // (je-comprends / je-mentraine / je-reussis) — la colonne `bloomType` en BDD
@@ -95,6 +112,13 @@ function App({ onLogout, guest = false, onRequestAuth }) {
   // d'historique) ou 'replace' (retour/latéral = pas de nouvelle entrée). Évite
   // que les boutons "retour" et Préc/Suiv empilent des entrées au lieu de dépiler.
   const navIntentRef = useRef('push');
+
+  // Vrai pendant que syncFromUrl reconstruit l'état depuis l'URL. L'effet
+  // « state → URL » est alors gelé : sinon chaque setState intermédiaire (la
+  // reconstruction en fait plusieurs après des await) déclenche un rendu où
+  // state et URL sont temporairement incohérents, et l'effet empile une URL
+  // bâtarde (ex. la fiche-chapitre) dans l'historique → casse le back.
+  const syncingRef = useRef(false);
 
   // ─── Catalog (cycles+classes) ──────────────────────────────
   const [catalog, setCatalog] = useState(null);
@@ -146,7 +170,7 @@ function App({ onLogout, guest = false, onRequestAuth }) {
   // SANS toucher l'URL. Utilisé par le lien public /go/ (en mode invité on ne
   // peut pas rediriger vers /s/… qui n'est pas une route publique).
   async function bootstrapToObjective(workspaceSlug, threadKey, objSlug) {
-    const cls = findClass(catalog, classFromWorkspaceSlug(workspaceSlug));
+    const cls = resolveClassForWorkspace(catalog, workspaceSlug);
     if (!cls) return false;
     setCurrentClass(cls);
     const subjList = (await fetchSubjects(cls.classSlug)).subjects || [];
@@ -174,6 +198,15 @@ function App({ onLogout, guest = false, onRequestAuth }) {
   // navigateur). On dérive le state complet depuis location.pathname.
   async function syncFromUrl() {
     if (!catalog) return;
+    // Gèle l'effet « state → URL » le temps de la reconstruction (cf. syncingRef).
+    syncingRef.current = true;
+    try {
+      await syncFromUrlInner();
+    } finally {
+      syncingRef.current = false;
+    }
+  }
+  async function syncFromUrlInner() {
     const parts = location.pathname.split('/').filter(Boolean);
     // Cas PUBLIC /go/activity[?exercice=<id>] : mode invité, on amorce la fiche
     // + l'activité sans changer l'URL (qui doit rester /go/ pour le mode public).
@@ -232,11 +265,25 @@ function App({ onLogout, guest = false, onRequestAuth }) {
       if (!activityId) { setScreen('cycle-picker'); return; }
       try {
         const ctx = await fetchActivityContext(activityId);
+        // Annale : rattachée au chapitre, pas à un objectif (objSlug null). On
+        // redirige vers la fiche-chapitre avec ?activity=<id> ; la branche /s
+        // reconstruira la session paginée via openAnnaleByActivity.
+        if (ctx?.moduleType === 'annale' && ctx?.workspaceSlug && ctx?.threadKey) {
+          navIntentRef.current = 'replace';
+          navigate(`/s/${ctx.workspaceSlug}/${ctx.threadKey}?activity=${activityId}`, { replace: true });
+          return;
+        }
         if (!ctx?.workspaceSlug || !ctx?.threadKey || !ctx?.objSlug) return;
         pendingActivityRef.current = ctx;
         navIntentRef.current = 'replace';
         navigate(`/s/${ctx.workspaceSlug}/${ctx.threadKey}/${ctx.objSlug}`, { replace: true });
       } catch (_) { /* id invalide / non trouvé → on laisse l'écran courant */ }
+      return;
+    }
+    // Cas /history : page dédiée « Mon historique ».
+    if (parts[0] === 'history') {
+      setScreen('history');
+      setSheetOpen(false);
       return;
     }
     // Cas /cycle/<classSlug>
@@ -263,8 +310,7 @@ function App({ onLogout, guest = false, onRequestAuth }) {
     // inchangés (subjects/threads/objectifs/course) sont réutilisés tels quels.
     if (parts[0] === 's' && parts[1]) {
       const wsSlug = parts[1];
-      const classSlug = classFromWorkspaceSlug(wsSlug);
-      const cls = findClass(catalog, classSlug);
+      const cls = resolveClassForWorkspace(catalog, wsSlug);
       if (!cls) return;
       const sameClass = currentClass?.classSlug === cls.classSlug;
       if (!sameClass) setCurrentClass(cls);
@@ -294,6 +340,11 @@ function App({ onLogout, guest = false, onRequestAuth }) {
         const sameThread = currentThread?.id === t.id;
         if (!sameThread) setCurrentThread(t);
         const key = t.subchapterSlug || t.slug;
+        // Lien direct annale : ?activity=<id> → rouvre la session paginée complète.
+        // Indépendant de l'objectif (annale rattachée au chapitre). Fire-and-forget :
+        // ne bloque pas le reste de la résolution (objectifs/fiche).
+        const annaleParam = new URLSearchParams(location.search).get('activity');
+        if (annaleParam) openAnnaleByActivity(t.id, Number(annaleParam));
         try {
           let objs = threadObjectives;
           if (!sameThread || !objs.length) {
@@ -353,6 +404,7 @@ function App({ onLogout, guest = false, onRequestAuth }) {
   useEffect(() => {
     if (!urlBootstrapped) return;
     if (guest) return; // mode invité : l'URL reste /go/… (route publique), on n'y touche pas
+    if (syncingRef.current) return; // reconstruction URL→state en cours : ne pas réécrire l'URL
     let target = '/';
     if (screen === 'fiche' && currentSubject && currentThread && threadObjectives[objectiveIndex]) {
       const tKey = currentThread.subchapterSlug || currentThread.slug;
@@ -360,17 +412,26 @@ function App({ onLogout, guest = false, onRequestAuth }) {
     } else if (sheetOpen && currentSubject && currentThread) {
       const tKey = currentThread.subchapterSlug || currentThread.slug;
       target = `/s/${currentSubject.slug}/${tKey}`;
+    } else if (screen === 'history') {
+      target = '/history';
     } else if (screen === 'subject' && currentSubject) {
       target = `/s/${currentSubject.slug}`;
     } else if (screen === 'subject' && currentClass) {
       target = `/cycle/${currentClass.classSlug}`;
     }
-    // Option A — lien vivant : un sheet d'activité ouvert ajoute ?exercice=<id>
-    // au-dessus de l'URL fiche. La query NE change PAS location.pathname → ne
-    // re-déclenche pas syncFromUrl (pas de boucle). La barre d'adresse EST le lien.
-    const sheetActId = activeContent?.activityId || currentExoId;
-    if (screen === 'fiche' && (activeBloom || activeContent) && sheetActId && target.startsWith('/s/')) {
-      target += `?exercice=${sheetActId}`;
+    // Option A — lien vivant : un sheet d'activité ouvert ajoute une query au-dessus
+    // de l'URL. La query NE change PAS location.pathname → ne re-déclenche pas
+    // syncFromUrl (pas de boucle). La barre d'adresse EST le lien partageable.
+    //  - Annale (session paginée, ouverte depuis le chapitre/écran subject ou la
+    //    fiche) → ?activity=<id> : l'annale étant une activity rattachée au chapitre.
+    //  - Autres exos (écran fiche) → ?exercice=<id>.
+    if (activeContent?.moduleType === 'annale' && activeContent.activityId && target.startsWith('/s/')) {
+      target += `?activity=${activeContent.activityId}`;
+    } else {
+      const sheetActId = activeContent?.activityId || currentExoId;
+      if (screen === 'fiche' && (activeBloom || activeContent) && sheetActId && target.startsWith('/s/')) {
+        target += `?exercice=${sheetActId}`;
+      }
     }
     const current = location.pathname + location.search;
     if (current !== target) {
@@ -538,8 +599,7 @@ function App({ onLogout, guest = false, onRequestAuth }) {
   const goToWorkspace = async (workspaceSlug, threadKey) => {
     setPlanningOpen(false);
     if (!workspaceSlug) return;
-    const classSlug = classFromWorkspaceSlug(workspaceSlug);
-    const cls = findClass(catalog, classSlug);
+    const cls = resolveClassForWorkspace(catalog, workspaceSlug);
     if (!cls) return;
     setCurrentClass(cls);
     setScreen('subject');
@@ -600,6 +660,69 @@ function App({ onLogout, guest = false, onRequestAuth }) {
     setScreen('subject');
   };
 
+  // Retour depuis une fiche = back navigateur (dépile l'historique). Couvre tous
+  // les parcours, y compris un saut « objectif lié » Brevet ↔ 3e : on revient
+  // exactement à la fiche d'où l'on vient. Garde-fou : si on est arrivé par lien
+  // direct (aucune entrée d'historique app, location.key === 'default'), on
+  // retombe proprement sur la liste des chapitres au lieu de quitter le site.
+  const handleFicheBack = () => {
+    if (location.key && location.key !== 'default') navigate(-1);
+    else goBackToSubject();
+  };
+
+  // Ouvre un objectif lié (deep-link cross-workspace). Push d'historique → le
+  // bouton retour (back navigateur) ramène à la fiche d'origine.
+  const openLinkedObjective = (url) => {
+    navIntentRef.current = 'push';
+    navigate(url);
+  };
+
+  // Page dédiée « Mon historique » (route /history). setScreen → l'effet
+  // state→URL écrit /history (push) ; syncFromUrl restaure au reload/deep-link.
+  const openHistory = () => {
+    navIntentRef.current = 'push';
+    setScreen('history');
+  };
+
+  // Clic sur une ligne d'historique → ouvre la fiche de l'objectif de l'exo
+  // (réutilise le bootstrap /s de syncFromUrl).
+  const openExerciseFromHistory = (ex) => {
+    const tKey = ex.threadSubchapterSlug || ex.threadSlug;
+    if (!ex.workspaceSlug || !tKey || !ex.objectiveSlug) return;
+    navIntentRef.current = 'push';
+    navigate(`/s/${ex.workspaceSlug}/${tKey}/${ex.objectiveSlug}`);
+  };
+
+  // Ouvre la ContentSheet en mode session annale paginée (items = exos triés,
+  // activityId initial = 1er exo). Partagé entre ChapterSheet (session complète),
+  // FicheView (step 📝 Examen → annales du chapitre) et le lien direct ?activity=.
+  // Défini AVANT le gate de rendu pour rester accessible depuis syncFromUrl au boot.
+  const launchAnnaleSession = (items, sessionLabel) => {
+    if (!Array.isArray(items) || !items.length) return;
+    setActiveContent({
+      moduleType: 'annale',
+      activityId: items[0].activityId,
+      annaleItems: items,
+      sessionLabel: sessionLabel || '',
+    });
+  };
+
+  // Lien direct vers une annale : ?activity=<activityId>. Une annale n'est pas
+  // rattachée à un objectif (threadObjectiveId null) et c'est une session paginée
+  // (plusieurs exos) → on reconstruit la session complète depuis les annales du
+  // chapitre, puis on rouvre la ContentSheet sur le 1er exo de cette session.
+  const openAnnaleByActivity = async (threadId, activityId) => {
+    if (!threadId || !activityId) return false;
+    try {
+      const d = await fetchThreadAnnales(threadId);
+      const sessions = groupAnnaleSessions(d?.annales || []);
+      const session = sessions.find((s) => s.items.some((it) => it.activityId === activityId));
+      if (!session) return false;
+      launchAnnaleSession(session.items, session.sessionLabel);
+      return true;
+    } catch (_) { return false; }
+  };
+
   // ─── Render ────────────────────────────────────────────────
   // Gate : on n'affiche rien tant que (1) le catalog n'est pas chargé, OU
   // (2) le bootstrap URL n'est pas terminé. Sans cette gate, l'écran
@@ -624,12 +747,19 @@ function App({ onLogout, guest = false, onRequestAuth }) {
           onLogout={guest ? () => setAuthPromptOpen(true) : onLogout}
           onOpenPlanning={guest ? () => setAuthPromptOpen(true) : () => setPlanningOpen(true)}
           onOpenNotifications={guest ? () => setAuthPromptOpen(true) : () => setNotificationsOpen(true)}
+          onOpenHistory={guest ? () => setAuthPromptOpen(true) : openHistory}
           notificationsRefreshKey={notifRefreshKey}
         />
       )}
 
       {screen === 'cycle-picker' && (
         <CyclePicker cycles={catalog.cycles} onSelectClass={selectClass} />
+      )}
+      {screen === 'history' && (
+        <HistoryView
+          onBack={handleFicheBack}
+          onOpenExercise={openExerciseFromHistory}
+        />
       )}
       {screen === 'subject' && (
         <SubjectView
@@ -654,10 +784,12 @@ function App({ onLogout, guest = false, onRequestAuth }) {
           refreshSignal={coachRefresh}
           guest={guest}
           onRequireAuth={() => setAuthPromptOpen(true)}
-          onBack={goBackToSubject}
+          onBack={handleFicheBack}
+          onOpenLinkedObjective={openLinkedObjective}
           onPrev={() => navigateObjective(Math.max(0, objectiveIndex - 1))}
           onNext={() => navigateObjective(Math.min(threadObjectives.length - 1, objectiveIndex + 1))}
           onLaunchActivity={(bloom) => { setTargetActivityId(null); setActiveBloom(bloom); }}
+          onLaunchAnnaleSession={launchAnnaleSession}
           onLaunchContent={async (moduleType, activityId) => {
             // Si on connaît déjà l'activityId (extras present dans course), open direct
             if (activityId) {
@@ -673,8 +805,8 @@ function App({ onLogout, guest = false, onRequestAuth }) {
               const ensured = await ensureCourseExtra(currentSubject.slug, tk, objSlug, moduleType);
               if (!ensured?.activityId) return;
               // Pour mindmap/video : si pas de content, déclenche /generate en background
-              // (ContentSheet poll ensuite via fetchRender). Pour interactive_video, content
-              // peut rester null — l'adapter le déduit. interactive_book idem.
+              // (ContentSheet poll ensuite via fetchRender). interactive_book : content
+              // peut rester null — l'adapter le déduit.
               if (!ensured.hasContent && !['interactive_book'].includes(moduleType)) {
                 triggerGenerate(ensured.activityId).catch(() => {});
               }
@@ -705,6 +837,7 @@ function App({ onLogout, guest = false, onRequestAuth }) {
           isOpen={sheetOpen}
           onClose={closeSheet}
           onOpenObjective={openObjective}
+          onLaunchAnnaleSession={launchAnnaleSession}
         />
       )}
 
@@ -722,6 +855,8 @@ function App({ onLogout, guest = false, onRequestAuth }) {
       <ContentSheet
         moduleType={activeContent?.moduleType}
         activityId={activeContent?.activityId}
+        annaleItems={activeContent?.annaleItems || null}
+        sessionLabel={activeContent?.sessionLabel || ''}
         currentObjective={course?.objective || threadObjectives[objectiveIndex]}
         currentSubject={currentSubject}
         currentThread={currentThread}
@@ -809,6 +944,21 @@ function AuthGate() {
     );
   }
 
+  // Lien profond /s/<matière>/... ouvert SANS compte → on propose la création
+  // automatique d'un accès (classe déduite du slug matière). Aucun identifiant
+  // affiché ; compte lié à l'appareil. « J'ai déjà un compte » bascule en login.
+  const deepParts = location.pathname.split('/').filter(Boolean);
+  const deepSubjectSlug = deepParts[0] === 's' ? deepParts[1] : null;
+  if (!authed && deepSubjectSlug && !authView) {
+    return (
+      <AutoAccountGate
+        classe={classFromWorkspaceSlug(deepSubjectSlug)}
+        onReady={() => setAuthed(true)}
+        onLogin={() => setAuthView('login')}
+      />
+    );
+  }
+
   if (!authed) {
     return (
       <>
@@ -854,6 +1004,58 @@ function OAuthErrorBanner({ err, onClose }) {
 // Modal d'auth pour le mode invité (lien public /go/) : tout bouton connecté
 // l'ouvre. 3 issues : se connecter, s'inscrire, revenir à l'exercice (le right-
 // sheet ayant pu être fermé).
+// Écran d'auto-création de compte (Option 1) : un visiteur arrive sur un lien
+// profond /s/... sans compte. Un clic « Commencer » crée un accès (classe déduite
+// du slug matière), sans afficher d'identifiants. Compte lié à l'appareil.
+function AutoAccountGate({ classe, onReady, onLogin }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  async function start() {
+    if (busy) return;
+    setBusy(true); setErr(null);
+    try {
+      await guestRegister(classe);
+      onReady();
+    } catch (e) {
+      setErr(e.message || 'Création impossible');
+      setBusy(false);
+    }
+  }
+  return (
+    <div style={{
+      minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center',
+      padding: 20, fontFamily: 'var(--font-ui)', background: 'var(--paper)',
+    }}>
+      <div style={{
+        background: 'var(--surface)', borderRadius: 'var(--r-lg)', boxShadow: 'var(--shadow-xl)',
+        width: 'min(440px, 100%)', padding: 28, display: 'flex', flexDirection: 'column',
+        gap: 16, textAlign: 'center',
+      }}>
+        <div style={{ fontSize: 40, lineHeight: 1 }}>🎓</div>
+        <h2 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: 24, fontWeight: 500, color: 'var(--ink-900)' }}>
+          Bienvenue sur Sara
+        </h2>
+        <p style={{ margin: 0, fontSize: 14, color: 'var(--ink-500)', lineHeight: 1.5 }}>
+          On te prépare un accès personnel pour réviser — aucune inscription, aucun mot de passe à retenir.
+        </p>
+        {err && <p style={{ margin: 0, fontSize: 13, color: '#B00020' }}>{err}</p>}
+        <button onClick={start} disabled={busy} style={{
+          padding: '12px 16px', borderRadius: 'var(--r-sm)', background: 'var(--primary-600)',
+          color: '#fff', border: 'none', fontSize: 15, fontWeight: 700,
+          cursor: busy ? 'wait' : 'pointer', width: '100%',
+        }}>
+          {busy ? 'Création…' : 'Commencer'}
+        </button>
+        <button onClick={onLogin} style={{
+          background: 'none', border: 'none', color: 'var(--ink-500)', fontSize: 13.5, cursor: 'pointer',
+        }}>
+          J'ai déjà un compte
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function AuthPromptModal({ onLogin, onRegister, onBackToExercise, canReturn, onDismiss }) {
   const { t } = useTranslation();
   const btnBase = {

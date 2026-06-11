@@ -215,15 +215,31 @@ function ActivitySheet({ mode, isOpen, onClose, currentSubject, currentThread, c
   const total = exercises.length;
   const cur = exercises[currentIdx];
 
-  const activeQuiz = subQuizzes ? subQuizzes[subIdx] : rendered;
-  const navTotal = subQuizzes ? subQuizzes.length : total;
-  const navIdx = subQuizzes ? subIdx : currentIdx;
-  const navPrev = subQuizzes
-    ? () => setSubIdx((i) => Math.max(0, i - 1))
-    : () => setCurrentIdx((i) => Math.max(0, i - 1));
-  const navNext = subQuizzes
-    ? () => setSubIdx((i) => Math.min(navTotal - 1, i + 1))
-    : () => setCurrentIdx((i) => Math.min(total - 1, i + 1));
+  // Pagination à DEUX niveaux : on navigue entre les `total` activités (exercices)
+  // ET, à l'intérieur de chacune, entre ses `subTotal` sous-questions. Un seul
+  // Précédent/Suivant enchaîne : question suivante dans l'exo courant, puis saut
+  // à l'exo suivant (question 1) quand on atteint la dernière question.
+  const subTotal = subQuizzes ? subQuizzes.length : 1;
+  // Un sous-quiz ne porte que { dsl, label } : il hérite de l'iframeUrl du parent
+  // (même URL text2quiz pour tous les sous-quiz, seul le DSL change). Sans ça,
+  // src=undefined → text2quiz boot sans URL et crashe (.replace on undefined).
+  // ⚠️ subIdx peut dépasser le tableau le temps d'un render quand on change
+  // d'activité (l'effet de reset ligne 211 ne court qu'APRÈS) → on clampe sur
+  // subQuizzes[0] pour ne pas lire `.iframeUrl` sur undefined.
+  const activeSub = subQuizzes ? (subQuizzes[subIdx] ?? subQuizzes[0]) : null;
+  const activeQuiz = activeSub
+    ? { ...activeSub, iframeUrl: activeSub.iframeUrl || rendered?.iframeUrl }
+    : rendered;
+  const isFirst = currentIdx === 0 && subIdx === 0;
+  const isLast = currentIdx >= total - 1 && subIdx >= subTotal - 1;
+  const navPrev = () => {
+    if (subQuizzes && subIdx > 0) setSubIdx((i) => i - 1);
+    else if (currentIdx > 0) setCurrentIdx((i) => i - 1); // subIdx reset via effect
+  };
+  const navNext = () => {
+    if (subQuizzes && subIdx < subTotal - 1) setSubIdx((i) => i + 1);
+    else if (currentIdx < total - 1) setCurrentIdx((i) => i + 1);
+  };
 
   return (
     <>
@@ -300,8 +316,9 @@ function ActivitySheet({ mode, isOpen, onClose, currentSubject, currentThread, c
           </div>
         </div>
 
-        {/* Nav exos */}
-        {total > 0 && (
+        {/* Nav exos — affichée seulement s'il y a de quoi naviguer :
+            plusieurs exercices OU plusieurs questions (sous-quiz). */}
+        {(total > 1 || subQuizzes) && (
           <div style={{
             display: 'flex', alignItems: 'center', justifyContent: 'space-between',
             padding: '10px 24px', borderBottom: `1px solid ${s.bgDeep}`,
@@ -309,31 +326,33 @@ function ActivitySheet({ mode, isOpen, onClose, currentSubject, currentThread, c
           }}>
             <button
               onClick={navPrev}
-              disabled={navIdx === 0}
+              disabled={isFirst}
               style={{
                 border: 'none', background: 'transparent',
-                cursor: navIdx === 0 ? 'not-allowed' : 'pointer',
-                opacity: navIdx === 0 ? 0.4 : 1, color: s.ink, padding: '6px 10px', borderRadius: 6,
+                cursor: isFirst ? 'not-allowed' : 'pointer',
+                opacity: isFirst ? 0.4 : 1, color: s.ink, padding: '6px 10px', borderRadius: 6,
                 display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 600,
               }}
             >
               <LIcon name="arrow-left" size={14} color="currentColor" /> {t('common.previous')}
             </button>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span style={{ fontFamily: 'var(--font-mono)', opacity: 0.8 }}>
-                {t('activity.counter', { current: navIdx + 1, total: navTotal })}
-              </span>
-              {!subQuizzes && cur && (
-                <span style={{ fontSize: 11, opacity: 0.6 }}>· {cur.moduleType}</span>
+              {total > 1 && (
+                <span style={{ fontFamily: 'var(--font-mono)', opacity: 0.8 }}>
+                  {t('activity.counter', { current: currentIdx + 1, total })}
+                </span>
+              )}
+              {subQuizzes && (
+                <span style={{ fontSize: 11, opacity: 0.6 }}>{total > 1 ? '· ' : ''}{t('activity.question', { current: subIdx + 1, total: subTotal })}</span>
               )}
             </div>
             <button
               onClick={navNext}
-              disabled={navIdx >= navTotal - 1}
+              disabled={isLast}
               style={{
                 border: 'none', background: 'transparent',
-                cursor: navIdx >= navTotal - 1 ? 'not-allowed' : 'pointer',
-                opacity: navIdx >= navTotal - 1 ? 0.4 : 1, color: s.ink, padding: '6px 10px', borderRadius: 6,
+                cursor: isLast ? 'not-allowed' : 'pointer',
+                opacity: isLast ? 0.4 : 1, color: s.ink, padding: '6px 10px', borderRadius: 6,
                 display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 600,
               }}
             >
@@ -375,7 +394,15 @@ function ActivitySheet({ mode, isOpen, onClose, currentSubject, currentThread, c
             />
           )}
           {!loading && activeQuiz && activeQuiz.iframeUrl && (
-            <QuizIframe rendered={activeQuiz} title={t('activity.exerciseAriaTitle', { n: navIdx + 1 })} />
+            // `key` lié au DSL : à chaque exercice (nouveau DSL), React remonte
+            // une iframe NEUVE → app text2quiz repartie de zéro, donc cases
+            // cochées / inputs réinitialisés. Sans ça l'iframe est réutilisée
+            // (même src + postMessage) et son état interne persiste.
+            <QuizIframe
+              key={activeQuiz.dsl || activeQuiz.iframeUrl || `${currentIdx}-${subIdx}`}
+              rendered={activeQuiz}
+              title={t('activity.exerciseAriaTitle', { n: currentIdx + 1 })}
+            />
           )}
         </div>
       </aside>

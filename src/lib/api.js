@@ -158,6 +158,24 @@ export async function register({ username, password, classe, lang, program, isPa
   return data.user;
 }
 
+// Auto-création d'un compte depuis un deep-link partagé (/s/...). La classe est
+// déduite du slug matière de l'URL côté appelant. Aucun identifiant n'est affiché :
+// on stocke directement token + user. Compte lié à l'appareil.
+export async function guestRegister(classe) {
+  const r = await fetch('/api/sara/guest-register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ classe }),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!data?.token || !data?.user) {
+    throw new Error(data?.error || `Création impossible (HTTP ${r.status})`);
+  }
+  setToken(data.token);
+  setCurrentUser(data.user);
+  return data.user;
+}
+
 export async function login(username, password) {
   const r = await fetch('/api/request-token', {
     method: 'POST',
@@ -179,9 +197,21 @@ export function fetchCatalog() {
   return getJson('/catalog'); // → { cycles: [{id, label, classes:[{slug, label, hasContent}]}] }
 }
 
-export function fetchSubjects(classSlug) {
-  return getJson(`/subjects?class=${encodeURIComponent(classSlug)}`);
+// Détection du workspace partagé "Brevet" (slug ou nom). Source unique réutilisée
+// par fetchSubjects (tri) et le front (masquage du step je-mentraine sur Brevet).
+export function isBrevetWorkspace(subject) {
+  return /brevet/i.test(subject?.slug || '') || /brevet/i.test(subject?.name || '');
+}
+
+export async function fetchSubjects(classSlug) {
+  const data = await getJson(`/subjects?class=${encodeURIComponent(classSlug)}`);
   // → { class, subjects: [{id, slug, name, shortName}] }
+  // En 3ᵉ, le workspace partagé "Brevet" passe en tête (priorité révisions),
+  // avant les matières (Mathématiques, etc.). Tri stable → reste inchangé ailleurs.
+  if (data && Array.isArray(data.subjects) && /3eme|troisieme/i.test(classSlug || '')) {
+    data.subjects = [...data.subjects].sort((a, b) => (isBrevetWorkspace(b) ? 1 : 0) - (isBrevetWorkspace(a) ? 1 : 0));
+  }
+  return data;
 }
 
 export function fetchThreads(workspaceSlug) {
@@ -200,7 +230,17 @@ export function fetchCourse(workspaceSlug, threadSlug, objSlug) {
   return getJson(
     `/course?workspace=${encodeURIComponent(workspaceSlug)}&thread=${encodeURIComponent(threadSlug)}&obj=${encodeURIComponent(objSlug)}`
   );
-  // → { workspace, thread, objective, fiche: {id, content}, extras: {mindmap, video, interactive_video} }
+  // → { workspace, thread, objective, fiche: {id, content}, extras: {mindmap, video_course, example} }
+}
+
+// Objectifs liés (mapping Brevet ↔ 3e, calculé hors-ligne par
+// scripts/objectives/computeLinks.js). Tous les liens portent kind="brevet" :
+// `brevet` contient donc l'autre côté du lien (objectifs 3e si on est sur un
+// objectif Brevet, objectif(s) Brevet si on est sur un objectif 3e). `related`
+// reste vide en pratique. Chaque entrée porte workspace/thread/obj slugs.
+export function fetchRelatedObjectives(objectiveId) {
+  return getJson(`/objectives/${encodeURIComponent(objectiveId)}/related`);
+  // → { related: [], brevet: [{id, slug, title, score, workspace:{slug,name}, thread:{slug,name,subchapterSlug}}] }
 }
 
 // ----- Activities & render -----
@@ -229,6 +269,21 @@ export function fetchRender(activityId, provider) {
 
 export function triggerGenerate(activityId, force = false) {
   return postJson(`/exercises/${activityId}/generate`, { force });
+}
+
+// POST /api/v1/student/annale/correct — corrige la réponse libre d'un élève à un
+// exercice d'annale via le LLM (référence = corrigé sur disque côté serveur).
+// → { isCorrect, score, feedback }
+export function correctAnnale(activityId, answer) {
+  return postJson('/annale/correct', { activityId, answer });
+}
+
+// GET /api/v1/student/thread/:threadId/annales[?objectiveId=] — annales de la fiche.
+// objectiveId : filtre par compétence (workspace Brevet = 1 thread/matière).
+// → { annales: [{ activityId, label, theme, exo, session, sessionLabel, objectiveId }] }
+export function fetchThreadAnnales(threadId, objectiveId) {
+  const qs = objectiveId ? `?objectiveId=${encodeURIComponent(objectiveId)}` : '';
+  return getJson(`/thread/${threadId}/annales${qs}`);
 }
 
 // ----- Tracking exercices (user_exercises) -----
@@ -277,6 +332,25 @@ export async function fetchObjectiveProgressByWorkspace(workspaceId, userId) {
   if (!r.ok) {
     handleAuth401(r);
     return { progress: {} };
+  }
+  return r.json();
+}
+
+// GET /api/v1/user/exercises/list?userId=&deviceId= — historique brut des exos.
+// → { exercises: [{ id, createdAt(ms), questionType, isCorrect, correct, total,
+//     statement, response, objectiveTitle, threadObjectiveId, activityId,
+//     subchapter, competence, workspaceId, threadId, workspaceName,
+//     workspaceSlug, threadName, threadSlug }], total }
+export async function fetchExerciseHistory(userId, deviceId) {
+  const qs = new URLSearchParams();
+  if (userId != null) qs.set('userId', String(userId));
+  else if (deviceId) qs.set('deviceId', deviceId);
+  const r = await fetch(`/api/v1/user/exercises/list?${qs.toString()}`, {
+    headers: authHeaders(),
+  });
+  if (!r.ok) {
+    handleAuth401(r);
+    return { exercises: [], total: 0 };
   }
   return r.json();
 }

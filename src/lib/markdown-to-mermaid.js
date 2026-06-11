@@ -2,10 +2,18 @@
 // mindmap Mermaid. Si la source ressemble déjà à du Mermaid (commence par
 // `mindmap`), elle est retournée telle quelle (passe-plat).
 
+// LaTeX : mermaid ne rend pas les maths → on aplatit (délimiteurs $…$ / \(…\) /
+// \[…\] + commandes \frac, \times… retirés). La source mindmap garde le LaTeX
+// brut (rendu KaTeX côté vidéo portrait) ; mermaid doit juste ne pas le montrer.
+const stripLatex = (s) =>
+  String(s)
+    .replace(/\$\$?|\\[()[\]]/g, " ")
+    .replace(/\\[a-zA-Z]+\s*/g, " ");
+
 // Texte pour le label de la racine : strip markdown léger, garde unicode.
 const cleanRoot = (s) =>
-  String(s)
-    .replace(/[`*_~]/g, "")
+  stripLatex(s)
+    .replace(/[`*_~^]/g, "")
     .replace(/[()[\]{}"]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -13,8 +21,9 @@ const cleanRoot = (s) =>
 // Pour les autres labels on enveloppe en ["..."] (forme "raw text" de mermaid
 // mindmap) — supporte unicode, ponctuation, `:`, etc. sans casser le parser.
 const quotedLabel = (s) => {
-  const cleaned = String(s)
-    .replace(/[`*_~]/g, "")
+  const cleaned = stripLatex(s)
+    .replace(/[`*_~^]/g, "")
+    .replace(/[(){}[\]]/g, " ")
     .replace(/"/g, "'")
     .replace(/\s+/g, " ")
     .trim();

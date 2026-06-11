@@ -17,7 +17,7 @@ function programLabel(t, program) {
 }
 
 // Top navigation bar
-function TopNav({ currentClass, currentSubject, onLogo, onChangeClass, onLogout, onOpenPlanning, onOpenNotifications, notificationsRefreshKey }) {
+function TopNav({ currentClass, currentSubject, onLogo, onChangeClass, onLogout, onOpenPlanning, onOpenNotifications, onOpenHistory, notificationsRefreshKey }) {
   const subjectLabel = currentSubject?.shortName || currentSubject?.name || '';
   return (
     <div style={{
@@ -71,6 +71,7 @@ function TopNav({ currentClass, currentSubject, onLogo, onChangeClass, onLogout,
           <TopNavIconButtons
             onOpenPlanning={onOpenPlanning}
             onOpenNotifications={onOpenNotifications}
+            onOpenHistory={onOpenHistory}
             refreshKey={notificationsRefreshKey}
           />
         </span>
@@ -79,6 +80,7 @@ function TopNav({ currentClass, currentSubject, onLogo, onChangeClass, onLogout,
           <KebabMenu
             onOpenPlanning={onOpenPlanning}
             onOpenNotifications={onOpenNotifications}
+            onOpenHistory={onOpenHistory}
             refreshKey={notificationsRefreshKey}
           />
         </span>
@@ -90,7 +92,7 @@ function TopNav({ currentClass, currentSubject, onLogo, onChangeClass, onLogout,
 }
 
 // ─── Menu kebab (mobile) : regroupe Lang + Notifications + Planning ───────
-function KebabMenu({ onOpenPlanning, onOpenNotifications, refreshKey }) {
+function KebabMenu({ onOpenPlanning, onOpenNotifications, onOpenHistory, refreshKey }) {
   const { t, lang, setLang } = useTranslation();
   const [open, setOpen] = useState(false);
   const [count, setCount] = useState(0);
@@ -182,6 +184,12 @@ function KebabMenu({ onOpenPlanning, onOpenNotifications, refreshKey }) {
             <LIcon name="calendar" size={18} color="var(--ink-700)" />
             <span>{t('topnav.planning')}</span>
           </button>
+          {onOpenHistory && (
+            <button onClick={() => { setOpen(false); onOpenHistory?.(); }} style={row}>
+              <LIcon name="clock" size={18} color="var(--ink-700)" />
+              <span>{t('topnav.history')}</span>
+            </button>
+          )}
           {/* P13 — Sélecteur de langue masqué (lot FR-only). Réactiver avec EN.
           <div style={{ height: 1, background: 'var(--line)', margin: '6px 8px' }} />
           <div style={{ padding: '6px 12px', display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -215,7 +223,7 @@ function KebabMenu({ onOpenPlanning, onOpenNotifications, refreshKey }) {
 // ─── Bell + Planning buttons (traduits via i18n) ───────────────────────────
 // La cloche compte les tâches "à faire" sur la fenêtre J → J+3 (dérivé local
 // du planning, pas de backend dédié). Poll 60s.
-function TopNavIconButtons({ onOpenPlanning, onOpenNotifications, refreshKey }) {
+function TopNavIconButtons({ onOpenPlanning, onOpenNotifications, onOpenHistory, refreshKey }) {
   const { t } = useTranslation();
   const [count, setCount] = useState(0);
 
@@ -261,6 +269,11 @@ function TopNavIconButtons({ onOpenPlanning, onOpenNotifications, refreshKey }) 
       <button onClick={onOpenPlanning} title={t('topnav.planning')} aria-label={t('topnav.planning')} style={btn}>
         <LIcon name="calendar" size={18} color="var(--ink-700)" />
       </button>
+      {onOpenHistory && (
+        <button onClick={onOpenHistory} title={t('topnav.history')} aria-label={t('topnav.history')} style={btn}>
+          <LIcon name="clock" size={18} color="var(--ink-700)" />
+        </button>
+      )}
     </>
   );
 }

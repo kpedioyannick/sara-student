@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Button, Chip, LIcon, ProgressBar } from '../lib/components';
-import { fetchObjectiveProgress, getCurrentUser } from '../lib/api';
+import { fetchObjectiveProgress, getCurrentUser, fetchThreadAnnales } from '../lib/api';
+import { groupAnnaleSessions } from '../lib/annales';
 import { useTranslation } from '../lib/i18n';
 import { firstUnvalidatedIndex, isValidated } from '../lib/coach/context';
 
@@ -8,11 +9,15 @@ import { firstUnvalidatedIndex, isValidated } from '../lib/coach/context';
 // Data fournie par App.jsx via props `thread` (le chapitre) + `objectives`.
 // Progression : on lit le `status` par objectif renvoyé par le backend
 // (objectivesProgression.js) — aucune règle de validation côté front.
-function ChapterSheet({ chapterId, thread, objectives = [], currentClass, isOpen, onClose, onOpenObjective }) {
+function ChapterSheet({ chapterId, thread, objectives = [], currentClass, isOpen, onClose, onOpenObjective, onLaunchAnnaleSession }) {
   const { t } = useTranslation();
   // Map threadObjectiveId → progression { attempted, correct, successRate, status }.
   const [progressByObj, setProgressByObj] = useState({});
   const attemptedOf = (id) => progressByObj[id]?.attempted || 0;
+  // Annales du chapitre, groupées par session (sujet d'examen complet).
+  const [annaleSessions, setAnnaleSessions] = useState([]);
+  // Sous-vue "choix de la session" (Étape 1 de l'annale complète).
+  const [showAnnales, setShowAnnales] = useState(false);
 
   // Lock body scroll while open
   React.useEffect(() => {
@@ -42,6 +47,19 @@ function ChapterSheet({ chapterId, thread, objectives = [], currentClass, isOpen
       .catch(() => { if (!cancel) setProgressByObj({}); });
     return () => { cancel = true; };
   }, [isOpen, thread?.id]);
+
+  // Charge les annales du chapitre (toutes compétences) → sessions groupées.
+  useEffect(() => {
+    if (!isOpen || !thread?.id) { setAnnaleSessions([]); return; }
+    let cancel = false;
+    fetchThreadAnnales(thread.id)
+      .then((d) => { if (!cancel) setAnnaleSessions(groupAnnaleSessions(d?.annales || [])); })
+      .catch(() => { if (!cancel) setAnnaleSessions([]); });
+    return () => { cancel = true; };
+  }, [isOpen, thread?.id]);
+
+  // Referme la sous-vue annales quand le sheet se ferme / change de chapitre.
+  useEffect(() => { setShowAnnales(false); }, [isOpen, thread?.id]);
 
   if (!chapterId && !thread) return null;
   const chapter = thread || { title: '', name: '', summary: '' };
@@ -126,27 +144,62 @@ function ChapterSheet({ chapterId, thread, objectives = [], currentClass, isOpen
           <ProgressBar value={pct} total={100} />
         </div>
 
-        {/* Objectives — scrollable */}
+        {/* Body — scrollable : soit la sélection de session d'annale, soit les objectifs */}
         <div style={{ flex: 1, overflow: 'auto', padding: '18px 16px 24px' }}>
-          <div style={{
-            fontSize: 11, fontWeight: 700, letterSpacing: '0.08em',
-            textTransform: 'uppercase', color: 'var(--ink-500)',
-            padding: '0 12px 8px',
-          }}>
-            {t('chapter.objectivesHeader', { total })}
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {objectives.map((obj, i) => (
-              <ObjectiveSheetRow
-                key={obj.id}
-                index={i + 1}
-                objective={obj}
-                exosCount={attemptedOf(obj.id)}
-                progress={progressByObj[obj.id]}
-                onOpen={() => onOpenObjective(i)}
-              />
-            ))}
-          </div>
+          {showAnnales ? (
+            <AnnaleSessionPicker
+              sessions={annaleSessions}
+              onBack={() => setShowAnnales(false)}
+              onPick={(s) => onLaunchAnnaleSession?.(s.items, s.sessionLabel)}
+            />
+          ) : (
+            <>
+              {/* CTA annale complète (chapitre) — seulement si des annales existent */}
+              {annaleSessions.length > 0 && (
+                <button
+                  onClick={() => setShowAnnales(true)}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: 12, width: '100%',
+                    textAlign: 'left', margin: '0 0 18px', padding: '14px 16px',
+                    background: '#FBEFE7', border: '1px solid #F0D5C4',
+                    borderRadius: 'var(--r-md)', cursor: 'pointer',
+                    fontFamily: 'var(--font-ui)',
+                  }}
+                >
+                  <span style={{ fontSize: 26, lineHeight: 1 }}>📄</span>
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span style={{ display: 'block', fontSize: 15, fontWeight: 700, color: '#7A2E0E' }}>
+                      {t('annale.cta.title')}
+                    </span>
+                    <span style={{ display: 'block', fontSize: 12.5, color: '#9A5B3E', marginTop: 2 }}>
+                      {t('annale.cta.sub', { count: annaleSessions.length })}
+                    </span>
+                  </span>
+                  <LIcon name="chevron-right" size={18} color="#C2410C" />
+                </button>
+              )}
+
+              <div style={{
+                fontSize: 11, fontWeight: 700, letterSpacing: '0.08em',
+                textTransform: 'uppercase', color: 'var(--ink-500)',
+                padding: '0 12px 8px',
+              }}>
+                {t('chapter.objectivesHeader', { total })}
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {objectives.map((obj, i) => (
+                  <ObjectiveSheetRow
+                    key={obj.id}
+                    index={i + 1}
+                    objective={obj}
+                    exosCount={attemptedOf(obj.id)}
+                    progress={progressByObj[obj.id]}
+                    onOpen={() => onOpenObjective(i)}
+                  />
+                ))}
+              </div>
+            </>
+          )}
         </div>
 
         {/* Footer CTA */}
@@ -252,6 +305,57 @@ function ObjectiveSheetRow({ index, objective, exosCount = 0, progress, onOpen }
         )}
       </div>
       <LIcon name="chevron-right" size={16} color={hover ? 'var(--primary-600)' : 'var(--ink-400)'} />
+    </div>
+  );
+}
+
+// Étape 1 de "l'annale complète" : liste des sessions (sujets d'examen) du chapitre.
+// Un clic sur une session → onPick(session) → ouvre la session paginée (ContentSheet).
+function AnnaleSessionPicker({ sessions = [], onBack, onPick }) {
+  const { t } = useTranslation();
+  return (
+    <div>
+      <button
+        onClick={onBack}
+        style={{
+          display: 'inline-flex', alignItems: 'center', gap: 6, marginBottom: 14,
+          border: 'none', background: 'transparent', cursor: 'pointer',
+          color: 'var(--ink-700)', fontFamily: 'var(--font-ui)', fontWeight: 600, fontSize: 13,
+          padding: '4px 6px',
+        }}
+      >
+        <LIcon name="arrow-left" size={15} color="currentColor" /> {t('common.back')}
+      </button>
+      <div style={{
+        fontSize: 11, fontWeight: 700, letterSpacing: '0.08em',
+        textTransform: 'uppercase', color: 'var(--ink-500)', padding: '0 6px 10px',
+      }}>
+        {t('annale.picker.header')}
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        {sessions.map((s) => (
+          <button
+            key={s.session}
+            onClick={() => onPick(s)}
+            style={{
+              display: 'flex', alignItems: 'center', gap: 12, width: '100%', textAlign: 'left',
+              padding: '14px 16px', background: 'var(--surface)', border: '1px solid var(--line-strong)',
+              borderRadius: 'var(--r-md)', cursor: 'pointer', fontFamily: 'var(--font-ui)',
+            }}
+          >
+            <span style={{ fontSize: 22, lineHeight: 1 }}>📄</span>
+            <span style={{ flex: 1, minWidth: 0 }}>
+              <span style={{ display: 'block', fontSize: 15, fontWeight: 600, color: 'var(--ink-900)' }}>
+                {s.sessionLabel || s.session}
+              </span>
+              <span style={{ display: 'block', fontSize: 12.5, color: 'var(--ink-500)', marginTop: 2 }}>
+                {t('annale.picker.exoCount', { count: s.items.length })}
+              </span>
+            </span>
+            <LIcon name="chevron-right" size={16} color="var(--ink-400)" />
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

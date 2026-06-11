@@ -3,7 +3,8 @@ import { LIcon, Loader } from '../lib/components';
 import { fetchRender, triggerGenerate, recordExercise, getCurrentUser } from '../lib/api';
 import { useTranslation, intlLocale } from '../lib/i18n';
 import { recordActiveDay } from '../lib/coachState';
-import { markdownToMermaidMindmap } from '../lib/markdown-to-mermaid';
+import { MindMapCards } from '@shared/MindMapCards';
+import AnnaleView from './AnnaleView';
 
 // Right-side sheet pour les contenus "course" (mindmap, video_course, example).
 // Reçoit le moduleType + l'activityId (extras.{mindmap,video_course,example}).
@@ -20,6 +21,7 @@ function getTypeMeta(t) {
     exam:                     { emoji: '📝', label: t('exam.objective.label'), accent: '#C2410C', bg: '#FBEFE7' },
     chapter_exam:             { emoji: '📝', label: t('exam.chapter.label'),   accent: '#C2410C', bg: '#FBEFE7' },
     example:                  { emoji: '📚', label: t('content.example.label'), accent: '#D49B00', bg: '#FFF8E1' },
+    annale:                   { emoji: '📄', label: t('content.annale.label'),  accent: '#C2410C', bg: '#FBEFE7' },
   };
 }
 
@@ -28,7 +30,7 @@ const EXAM_TYPES = ['exam', 'chapter_exam'];
 
 const POLL_INTERVAL_MS = 5000;
 
-function ContentSheet({ moduleType, activityId, currentObjective, currentSubject, currentThread, isOpen, onClose }) {
+function ContentSheet({ moduleType, activityId, annaleItems = null, sessionLabel = '', currentObjective, currentSubject, currentThread, isOpen, onClose }) {
   const fallbackRoot = currentObjective?.title || currentThread?.name || '';
   const { t, lang } = useTranslation();
   const TYPE_META = getTypeMeta(t);
@@ -36,36 +38,46 @@ function ContentSheet({ moduleType, activityId, currentObjective, currentSubject
   const [error, setError] = useState(null);
   const [pollTick, setPollTick] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  // Mode "annale complète" : une session = N exos parcourus en pagination.
+  // annaleItems = [{ activityId, exo, theme }] triés. L'activityId effectif suit l'index.
+  const [annaleIdx, setAnnaleIdx] = useState(0);
+  // Annale lancée depuis le chapitre (ChapterSheet) → annaleItems fourni, quel que
+  // soit le nombre d'exos. Le score est alors rattaché au CHAPITRE, pas à un objectif.
+  const isThreadAnnale = moduleType === 'annale' && Array.isArray(annaleItems) && annaleItems.length > 0;
+  const annaleSession = isThreadAnnale && annaleItems.length > 1 ? annaleItems : null;
+  const effectiveActivityId = annaleSession ? (annaleSession[annaleIdx]?.activityId ?? activityId) : activityId;
 
-  // Reset à l'ouverture
+  // Nouvelle session/contenu ouvert → on repart au 1ᵉʳ exo.
+  useEffect(() => { setAnnaleIdx(0); }, [isOpen, activityId, annaleItems]);
+
+  // Reset à l'ouverture / au changement d'exo dans la session
   useEffect(() => {
     if (!isOpen) return;
     setRendered(null);
     setError(null);
     setPollTick(0);
-  }, [isOpen, moduleType, activityId]);
+  }, [isOpen, moduleType, effectiveActivityId]);
 
-  // Charge le contenu via /render (avec /generate si pas encore de content
-  // sauf pour interactive_video qui n'a pas de content LLM)
+  // Charge le contenu via /render (avec /generate si pas encore de content)
   useEffect(() => {
-    if (!isOpen || !activityId) return;
+    if (!isOpen || !effectiveActivityId) return;
     let cancel = false;
     async function load() {
       try {
         // Examen : on régénère le contenu (LLM → H5P book) à CHAQUE ouverture
         // (force=true) → questions fraîches, URL H5P réécrite dans content.
         if (EXAM_TYPES.includes(moduleType)) {
-          await triggerGenerate(activityId, true);
+          await triggerGenerate(effectiveActivityId, true);
         }
         // 1ʳᵉ visite : si moduleType nécessite un /generate (mindmap, video_course) et pas encore de content
         // On tente direct /render. Si 409 → /generate puis re-render.
         let r;
         try {
-          r = await fetchRender(activityId);
+          r = await fetchRender(effectiveActivityId);
         } catch (e) {
           if (/409/.test(e.message)) {
-            await triggerGenerate(activityId);
-            r = await fetchRender(activityId);
+            await triggerGenerate(effectiveActivityId);
+            r = await fetchRender(effectiveActivityId);
           } else throw e;
         }
         if (cancel) return;
@@ -80,7 +92,7 @@ function ContentSheet({ moduleType, activityId, currentObjective, currentSubject
     }
     load();
     return () => { cancel = true; };
-  }, [isOpen, activityId, pollTick]);
+  }, [isOpen, effectiveActivityId, pollTick]);
 
   // Escape + scroll lock
   useEffect(() => {
@@ -173,6 +185,43 @@ function ContentSheet({ moduleType, activityId, currentObjective, currentSubject
   if (!moduleType) return null;
   const meta = TYPE_META[moduleType] || { emoji: '📚', label: moduleType, accent: '#1B3A6E', bg: '#EEF1F8' };
 
+  // Annale → l'en-tête porte la PROVENANCE (titre), le sous-titre porte l'exo
+  // courant + les flèches de navigation (fusionnées depuis l'ancienne barre nav).
+  const annaleCur = moduleType === 'annale'
+    ? (annaleSession ? annaleSession[annaleIdx] : (rendered?.annale || null))
+    : null;
+  const annaleProvenance = sessionLabel
+    || (rendered?.annale?.label ? rendered.annale.label.split('—')[0].trim() : '')
+    || meta.label;
+  const annaleExoDesc = (rendered?.annale?.label && rendered.annale.label.includes('—'))
+    ? rendered.annale.label.split('—').slice(1).join('—').trim()
+    : (annaleCur?.theme || '');
+
+  // Capture du score d'une annale (même pipeline user_exercises que les exercices).
+  // threadObjectiveId = l'objectif de la fiche d'où l'annale est ouverte (peut être null).
+  function recordAnnaleResult({ correct, total, isCorrect, rawData }) {
+    const user = getCurrentUser();
+    const userId = user?.id;
+    if (!userId || !currentSubject?.id || !currentThread?.id || !effectiveActivityId) return;
+    recordExercise({
+      userId,
+      deviceId: `u${userId}`,
+      workspaceId: currentSubject.id,
+      threadId: currentThread.id,
+      // Annale chapitre → pas d'objectif (évite de rattacher le score à l'objectif
+      // courant, arbitraire). Annale per-objectif (FicheView) → objectif courant.
+      threadObjectiveId: isThreadAnnale ? null : (currentObjective?.id ?? null),
+      activityId: effectiveActivityId,
+      objectiveTitle: currentObjective?.title || '',
+      statement: rendered?.annale?.label || currentObjective?.title || '',
+      subchapter: currentThread?.name || '',
+      questionType: 'annale',
+      correct, total, isCorrect,
+      response: JSON.stringify(rawData ?? { correct, total }),
+    }).catch(() => {});
+    recordActiveDay();
+  }
+
   return (
     <>
       <div
@@ -205,20 +254,60 @@ function ContentSheet({ moduleType, activityId, currentObjective, currentSubject
         {/* Header */}
         <div style={{
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-          padding: '16px 24px', borderBottom: '1px solid var(--line)', background: meta.bg,
+          padding: '12px 22px', borderBottom: '1px solid var(--line)', background: meta.bg,
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <span style={{ fontSize: 28, lineHeight: 1 }}>{meta.emoji}</span>
-            <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <span style={{ fontSize: 22, lineHeight: 1 }}>{meta.emoji}</span>
+            <div style={{ minWidth: 0 }}>
               <div style={{
-                fontFamily: 'var(--font-display)', fontSize: 22, fontWeight: 500,
-                letterSpacing: '-0.01em', color: 'var(--ink-900)', lineHeight: 1,
+                fontFamily: 'var(--font-display)', fontSize: 18, fontWeight: 500,
+                letterSpacing: '-0.01em', color: 'var(--ink-900)', lineHeight: 1.1,
+                whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
               }}>
-                {meta.label}
+                {moduleType === 'annale' ? annaleProvenance : (currentObjective?.title || meta.label)}
               </div>
-              <div style={{ fontSize: 12, color: 'var(--ink-500)', marginTop: 4 }}>
-                {currentObjective?.title || ''}
-              </div>
+              {moduleType === 'annale' && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                  {annaleSession && (
+                    <button
+                      onClick={() => setAnnaleIdx((i) => Math.max(0, i - 1))}
+                      disabled={annaleIdx === 0}
+                      aria-label={t('common.previous')}
+                      style={{
+                        border: 'none', background: 'transparent', padding: 0, lineHeight: 0,
+                        cursor: annaleIdx === 0 ? 'not-allowed' : 'pointer',
+                        opacity: annaleIdx === 0 ? 0.35 : 1, color: 'var(--ink-700)',
+                        display: 'inline-flex', alignItems: 'center',
+                      }}
+                    >
+                      <LIcon name="chevron-left" size={16} color="currentColor" />
+                    </button>
+                  )}
+                  <span style={{ fontSize: 12, color: 'var(--ink-500)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {annaleSession
+                      ? t('annale.exoCounter', { current: annaleCur?.exo ?? annaleIdx + 1, total: annaleSession.length })
+                      : (annaleCur?.exo != null ? `Exercice ${annaleCur.exo}` : '')}
+                    {annaleSession
+                      ? (annaleCur?.theme ? ` · ${annaleCur.theme}` : '')
+                      : (annaleExoDesc ? ` · ${annaleExoDesc}` : '')}
+                  </span>
+                  {annaleSession && (
+                    <button
+                      onClick={() => setAnnaleIdx((i) => Math.min(annaleSession.length - 1, i + 1))}
+                      disabled={annaleIdx >= annaleSession.length - 1}
+                      aria-label={t('common.next')}
+                      style={{
+                        border: 'none', background: 'transparent', padding: 0, lineHeight: 0,
+                        cursor: annaleIdx >= annaleSession.length - 1 ? 'not-allowed' : 'pointer',
+                        opacity: annaleIdx >= annaleSession.length - 1 ? 0.35 : 1, color: 'var(--ink-700)',
+                        display: 'inline-flex', alignItems: 'center',
+                      }}
+                    >
+                      <LIcon name="chevron-right" size={16} color="currentColor" />
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
@@ -263,8 +352,8 @@ function ContentSheet({ moduleType, activityId, currentObjective, currentSubject
           </div>
         </div>
 
-        {/* Body */}
-        <div style={{ flex: 1, overflow: 'auto', padding: 24 }}>
+        {/* Body — annale : padding réduit pour laisser le PDF dominer */}
+        <div style={{ flex: 1, overflow: 'auto', padding: moduleType === 'annale' ? '12px 16px' : 24 }}>
           {error && (
             <p style={{ textAlign: 'center', color: '#B00020', padding: 24 }}>❌ {error}</p>
           )}
@@ -272,7 +361,7 @@ function ContentSheet({ moduleType, activityId, currentObjective, currentSubject
             <Loader variant="dots" size={32} label={t('common.loading')} />
           )}
           {!error && rendered && (
-            <ContentBody moduleType={moduleType} rendered={rendered} fallbackRoot={fallbackRoot} />
+            <ContentBody moduleType={moduleType} rendered={rendered} fallbackRoot={fallbackRoot} onAnnaleResult={recordAnnaleResult} />
           )}
         </div>
       </aside>
@@ -281,8 +370,18 @@ function ContentSheet({ moduleType, activityId, currentObjective, currentSubject
 }
 
 // ── Affichage par type ─────────────────────────────────────────────────
-function ContentBody({ moduleType, rendered, fallbackRoot }) {
+function ContentBody({ moduleType, rendered, fallbackRoot, onAnnaleResult }) {
   const { t } = useTranslation();
+  if (moduleType === 'annale') {
+    if (!rendered.annale) return <p>{t('contentsheet.notSupported', { type: moduleType })}</p>;
+    return (
+      <AnnaleView
+        annale={rendered.annale}
+        activityId={rendered.activityId}
+        onResult={onAnnaleResult}
+      />
+    );
+  }
   if (moduleType === 'mindmap') {
     return (
       <MindmapBody
@@ -394,11 +493,15 @@ function VideoLinkButton({ video, label }) {
 // converter markdownToMermaidMindmap les traduit en syntaxe Mermaid native.
 // Si la source ressemble déjà à du Mermaid (`mindmap\n  root((…))`), elle est
 // passée telle quelle.
+// Canvas logique du mindmap (paysage) — MÊME composant MindMapCards que les
+// vidéos. On le rend à taille fixe puis on le scale pour tenir dans le conteneur
+// (parité visuelle exacte avec la vidéo, juste réduite).
+const MINDMAP_W = 1280, MINDMAP_H = 760;
+
 function MindmapBody({ markdown, description, video, fallbackRoot = '' }) {
-  const ref = React.useRef(null);
-  const [renderError, setRenderError] = useState(null);
-  // Zoom manuel : le SVG Mermaid remplit le conteneur ; on applique un scale CSS
-  // sur le wrapper et on laisse le conteneur scroller pour se déplacer une fois zoomé.
+  const boxRef = React.useRef(null);
+  const [boxW, setBoxW] = useState(0);
+  // Zoom manuel : on scale le canvas logique (fit-to-width × zoom utilisateur).
   const ZOOM_MIN = 0.5, ZOOM_MAX = 3, ZOOM_STEP = 0.2;
   const [zoom, setZoom] = useState(1);
   const clampZoom = (z) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(z * 100) / 100));
@@ -412,63 +515,34 @@ function MindmapBody({ markdown, description, video, fallbackRoot = '' }) {
     opacity: disabled ? 0.45 : 1, fontFamily: 'var(--font-ui)', fontWeight: 700, fontSize: 18,
     lineHeight: 1, padding: 0, boxShadow: '0 1px 3px rgba(0,0,0,0.08)',
   });
+  // Largeur du conteneur → fit-scale (canvas logique réduit pour rentrer).
   useEffect(() => {
-    if (!ref.current || !markdown) return;
-    let cancelled = false;
-    setRenderError(null);
-    async function render() {
-      try {
-        const { default: mermaid } = await import('mermaid');
-        if (cancelled) return;
-        mermaid.initialize({
-          startOnLoad: false,
-          securityLevel: 'loose',
-          theme: 'base',
-          fontFamily: 'var(--font-ui), Inter, Arial, sans-serif',
-          themeCSS: `
-            .mindmap-node.section-root > circle,
-            .mindmap-node.section-root > ellipse,
-            .mindmap-node.section-root > rect,
-            .mindmap-node.section-root > path { fill: #3D31D9 !important; stroke: #3D31D9 !important; }
-            .mindmap-node.section-root .text-inner-tspan,
-            .mindmap-node.section-root foreignObject * { fill: #FFFFFF !important; color: #FFFFFF !important; }
-          `,
-        });
-        const source = markdownToMermaidMindmap(markdown, fallbackRoot || 'Carte mentale');
-        const id = `mm-${Math.random().toString(36).slice(2)}`;
-        const { svg } = await mermaid.render(id, source);
-        if (cancelled) return;
-        ref.current.innerHTML = svg;
-        // Force le SVG à remplir le container.
-        const svgEl = ref.current.querySelector('svg');
-        if (svgEl) {
-          svgEl.setAttribute('width', '100%');
-          svgEl.setAttribute('height', '100%');
-          svgEl.setAttribute('preserveAspectRatio', 'xMidYMid meet');
-          svgEl.style.maxWidth = '100%';
-          svgEl.style.maxHeight = '100%';
-        }
-      } catch (e) {
-        console.error('[MindmapBody] render failed:', e);
-        if (!cancelled) setRenderError(String(e?.message || e));
-      }
-    }
-    render();
-    return () => { cancelled = true; };
-  }, [markdown, fallbackRoot]);
+    const el = boxRef.current;
+    if (!el) return;
+    const update = () => setBoxW(el.clientWidth);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const fit = boxW ? boxW / MINDMAP_W : 0.5;
+  const scale = fit * zoom;
 
   return (
     <div>
-      <div style={{ position: 'relative', width: '100%', height: 440, borderRadius: 'var(--r-md)', background: 'var(--surface)', border: '1px solid var(--line)', overflow: 'hidden' }}>
-        <div style={{ width: '100%', height: '100%', overflow: 'auto' }}>
-          <div
-            ref={ref}
-            style={{
-              width: '100%', height: '100%',
-              transform: `scale(${zoom})`, transformOrigin: 'center top',
-              transition: 'transform 0.15s ease',
-            }}
-          />
+      <div ref={boxRef} style={{ position: 'relative', width: '100%', height: 440, borderRadius: 'var(--r-md)', background: '#F0EAD9', border: '1px solid var(--line)', overflow: 'auto' }}>
+        <div style={{ width: MINDMAP_W * scale, height: MINDMAP_H * scale, margin: '0 auto', transition: 'all 0.15s ease' }}>
+          <div style={{ width: MINDMAP_W, height: MINDMAP_H, transform: `scale(${scale})`, transformOrigin: 'top left' }}>
+            {markdown ? (
+              <MindMapCards
+                markdown={markdown}
+                title={fallbackRoot || 'Carte mentale'}
+                width={MINDMAP_W}
+                height={MINDMAP_H}
+                t={Infinity}
+              />
+            ) : null}
+          </div>
         </div>
         <div style={{ position: 'absolute', top: 10, right: 10, display: 'flex', flexDirection: 'column', gap: 6, zIndex: 2 }}>
           <button type="button" onClick={zoomIn} disabled={zoom >= ZOOM_MAX} style={zoomBtn(zoom >= ZOOM_MAX)} title="Zoomer" aria-label="Zoomer">+</button>
@@ -476,15 +550,6 @@ function MindmapBody({ markdown, description, video, fallbackRoot = '' }) {
           <button type="button" onClick={zoomOut} disabled={zoom <= ZOOM_MIN} style={zoomBtn(zoom <= ZOOM_MIN)} title="Dézoomer" aria-label="Dézoomer">−</button>
         </div>
       </div>
-      {renderError && (
-        <div style={{
-          marginTop: 12, padding: '12px 16px', background: '#FBEAEA',
-          border: '1px solid #E5B4B4', borderRadius: 'var(--r-md)',
-          fontFamily: 'var(--font-ui)', fontSize: 13, color: '#8A1F1F',
-        }}>
-          ❌ Erreur de rendu mindmap : {renderError}
-        </div>
-      )}
       {description && (
         <div style={{
           marginTop: 18, padding: '16px 20px', background: 'var(--surface)',
